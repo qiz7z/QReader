@@ -541,7 +541,7 @@ A: Yes, the app uses responsive design and supports mobile browsers. Note that O
 
 ### Q: How to backup data?
 
-A: Settings page → Click "Export Data" button → Download JSON backup file. To restore, click "Import Data" and select the backup file.
+A: Settings page → Click "Export Data" button → Download JSON backup file. To restore, click "Import Data" and select the backup file. Backups include books, bookmarks, notes, reading progress, and PDF pen/highlighter annotations.
 
 ### Q: Does my browser support OPFS?
 
@@ -596,6 +596,26 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 - **Pause Failure**: Fixed `toggleReadAloud` logic flaw and unreliable `speechSynthesis.pause()`
 - **Voice Switch Jumping**: Fixed `loadAllVoices()` overwriting user's voice selection mid-playback
 - **Audio Timeout**: Proxy server added request timeout protection to prevent infinite waiting
+
+### 🔒 Security & Stability
+
+#### New Features
+- **HTML Sanitization Pipeline**: Introduced DOMPurify (`src/utils/sanitize.ts`) — all parser output is sanitized against a whitelist before rendering, preventing script injection (XSS) from malicious ebooks
+- **Defensive Re-Sanitization**: Chapter content is re-sanitized when opening a book, covering legacy books imported before the sanitization pipeline existed
+- **PDF Annotations in Backup**: PDF pen/highlighter annotations migrated from localStorage to OPFS, now included in "Export Data" backups; legacy localStorage data auto-migrates on first access
+
+#### Bug Fixes
+- **MOBI Tag Filtering Dead Code**: Fixed byte-check ordering that made the tag-filtering branch unreachable, plus HTML escaping on output
+- **Shelf Memory Usage**: Book list now uses lightweight metadata reads (`getBookMeta`), no longer loading each book's raw file into memory (20 × 50MB books: ~1GB RAM → metadata + covers only)
+- **LAN Exposure**: TTS proxy and Electron static server now bind explicitly to `127.0.0.1` instead of all network interfaces
+- **Request Body Attack**: TTS endpoints enforce a 1MB body limit to prevent memory exhaustion from oversized payloads
+- **Path Traversal**: Fixed Electron static server `startsWith` prefix check that could be bypassed by sibling directories; malformed URL encoding no longer crashes the process
+- **Silent Progress Loss**: Added try/catch around reading progress/time saves so failures are logged instead of silently dropped
+- **Migration Residue**: IndexedDB is cleared after OPFS migration completes, avoiding repeated full reads on every startup
+- **Blob URL Leak**: BookGrid now revokes cover object URLs on unmount
+
+#### Build
+- **Installer Size Reduction**: Removed `node_modules/**/*` from electron-builder files list — devDependencies (vite/typescript/canvas native module) are no longer bundled into installers
 
 ### 🎨 UI / Theme
 
