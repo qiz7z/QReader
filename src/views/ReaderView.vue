@@ -405,6 +405,7 @@
 
                 <template v-if="!isMobilePlatform">
                   <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-group-label" style="margin-top: 8px;">离线 · 本地</div>
+                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-local-hint">CPU 合成速度有限，连续朗读可能有停顿；日常推荐在线音色，断网/应急时用本地</div>
                   <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-grid">
                     <button
                       v-for="voice in voiceCache.filter(v => v.group === 'local')" :key="voice.id"
@@ -1717,7 +1718,10 @@ async function prefetchEdge(index: number) {
 // 维护滑动窗口：保证 [currentIndex, currentIndex + TTS_PREFETCH_AHEAD] 内的句子都在预取
 function ensurePrefetchWindow(currentIndex: number) {
   if (ttsAbort?.signal.aborted) return
-  for (let i = currentIndex; i <= currentIndex + TTS_PREFETCH_AHEAD; i++) {
+  // 本地离线引擎是 CPU 串行合成（服务端排队），预取过深会超过前端超时且拖慢首句，
+  // 窗口降为 1：播放当前句期间刚好合成完下一句（MeloTTS ~0.7x 实时比）
+  const ahead = selectedVoiceName.value.startsWith('local:') ? 1 : TTS_PREFETCH_AHEAD
+  for (let i = currentIndex; i <= currentIndex + ahead; i++) {
     if (i < sentences.value.length && !audioCache.has(i) && !pendingSet.has(i)) {
       prefetchEdge(i)
     }
@@ -1981,7 +1985,12 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
     }
     ttsAbort = new AbortController()
     startProxyHealthCheck()
-    showTtsToast('开始朗读', 1500)
+    // 本地离线引擎：首句合成需 3-5 秒（CPU 排队串行），提前告知避免误解为无响应
+    if (selectedVoiceName.value.startsWith('local:')) {
+      showTtsToast('本地离线语音，首句合成中约需数秒…', 3000)
+    } else {
+      showTtsToast('开始朗读', 1500)
+    }
     // 播放第一句的同时启动滑动窗口预取后续几句
     playEdgeSentence(startIndex)
   } else {
@@ -3823,6 +3832,9 @@ onBeforeUnmount(() => {
 }
 /* 本地语音包下载 */
 .ra-local-download { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ra-local-hint {
+  font-size: 10px; color: #94a3b8; line-height: 1.5; margin-top: 4px;
+}
 .ra-download-btn {
   padding: 8px 10px; border: 1.5px dashed #93c5fd; border-radius: 10px;
   background: rgba(59,130,246,0.04); cursor: pointer;

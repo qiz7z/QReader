@@ -203,24 +203,35 @@ function samplesToWav(samples, sampleRate) {
  * @param {string} voiceId 'local:melo' | 'local:kokoro:<sid>'
  * @param {string} text    待读文本
  * @param {string} rate    Edge 风格语速字符串（'+0%' / '+30%' / '-20%'）
+ *
+ * 串行队列：本地合成是 CPU 密集型（fp32 ~0.7x 实时比），并发推理互相
+ * 抢线程只会让"正在播放那句的下一句"更慢。先进先出保证：
+ *   首句独占 CPU 最快出声 → 播放期间刚好合成完下一句 → 流水线无缝。
  */
+let synthChain = Promise.resolve()
 async function synthesize(voiceId, text, rate = '+0%') {
-  const m = /^local:(melo|kokoro)(?::(\d+))?$/.exec(voiceId || '')
-  if (!m) throw new Error(`无效的本地音色 ID: ${voiceId}`)
-  const name = m[1]
-  const sid = name === 'kokoro' ? (m[2] !== undefined ? +m[2] : 0) : 0
+  const run = async () => {
+    const m = /^local:(melo|kokoro)(?::(\d+))?$/.exec(voiceId || '')
+    if (!m) throw new Error(`无效的本地音色 ID: ${voiceId}`)
+    const name = m[1]
+    const sid = name === 'kokoro' ? (m[2] !== undefined ? +m[2] : 0) : 0
 
-  const tts = ensureLoaded(name)
-  // Edge 百分比语速 → 倍速（local 引擎只支持 speed 倍率，无 pitch/volume）
-  const pct = parseFloat(rate) || 0
-  const speed = Math.max(0.5, Math.min(2, 1 + pct / 100))
+    const tts = ensureLoaded(name)
+    // Edge 百分比语速 → 倍速（local 引擎只支持 speed 倍率，无 pitch/volume）
+    const pct = parseFloat(rate) || 0
+    const speed = Math.max(0.5, Math.min(2, 1 + pct / 100))
 
-  const clean = normalizeNumbers(text.replace(/<[^>]*>/g, ' ').trim())
-  if (!clean) throw new Error('文本内容为空')
+    const clean = normalizeNumbers(text.replace(/<[^>]*>/g, ' ').trim())
+    if (!clean) throw new Error('文本内容为空')
 
-  const audio = tts.generate({ text: clean, sid, speed })
-  if (!audio || audio.samples.length < 100) throw new Error('本地合成无音频输出')
-  return samplesToWav(audio.samples, audio.sampleRate)
+    const audio = tts.generate({ text: clean, sid, speed })
+    if (!audio || audio.samples.length < 100) throw new Error('本地合成无音频输出')
+    return samplesToWav(audio.samples, audio.sampleRate)
+  }
+  const p = synthChain.then(run, run)
+  // 链上吞掉错误，避免一条失败堵死后续
+  synthChain = p.then(() => undefined, () => undefined)
+  return p
 }
 
 // ---------- 模型下载（curl + 系统 tar，跟随系统代理） ----------
