@@ -383,12 +383,58 @@
                 <div class="ra-hero-hint">{{ isReadAloudPlaying ? '点击当前段落停止 · 点其他段落跳转' : '点击播放，开始聆听' }}</div>
               </div>
 
-              <!-- 音色选择卡：胶囊按钮网格 -->
+              <!-- 音色选择卡：按引擎分组 -->
               <div class="panel-card">
                 <div class="card-label">音色</div>
+
+                <div v-if="voiceCache.some(v => v.group === 'edge')" class="ra-voice-group-label">在线 · Edge</div>
                 <div class="ra-voice-grid">
                   <button
-                    v-for="voice in voiceCache" :key="voice.id"
+                    v-for="voice in voiceCache.filter(v => v.group === 'edge')" :key="voice.id"
+                    class="ra-voice-chip"
+                    :class="{ active: selectedVoiceName === voice.id }"
+                    @click="selectedVoiceName = voice.id; onVoiceChange()"
+                  >
+                    <span class="ra-voice-avatar" :class="voice.gender === '男' ? 'm' : 'f'">{{ voice.name.charAt(0) }}</span>
+                    <span class="ra-voice-info">
+                      <span class="ra-voice-name">{{ voice.name }}</span>
+                      <span class="ra-voice-style">{{ voice.style }}</span>
+                    </span>
+                  </button>
+                </div>
+
+                <template v-if="!isMobilePlatform">
+                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-group-label" style="margin-top: 8px;">离线 · 本地</div>
+                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-grid">
+                    <button
+                      v-for="voice in voiceCache.filter(v => v.group === 'local')" :key="voice.id"
+                      class="ra-voice-chip"
+                      :class="{ active: selectedVoiceName === voice.id }"
+                      @click="selectedVoiceName = voice.id; onVoiceChange()"
+                    >
+                      <span class="ra-voice-avatar" :class="voice.gender === '男' ? 'm' : 'f'">{{ voice.name.charAt(0) }}</span>
+                      <span class="ra-voice-info">
+                        <span class="ra-voice-name">{{ voice.name }}</span>
+                        <span class="ra-voice-style">{{ voice.style }}</span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <!-- 本地语音包未安装时提供下载入口 -->
+                  <div v-if="localTtsStatus && (!localTtsStatus.melo || !localTtsStatus.kokoro)" class="ra-local-download">
+                    <button v-if="!localTtsStatus.melo" class="ra-download-btn" :disabled="!!localTtsStatus.downloading" @click="downloadLocalModel('melo')">
+                      {{ localTtsStatus.downloading === 'melo' ? 'MeloTTS 下载中…' : '下载 MeloTTS 包 · 170MB' }}
+                    </button>
+                    <button v-if="!localTtsStatus.kokoro" class="ra-download-btn" :disabled="!!localTtsStatus.downloading" @click="downloadLocalModel('kokoro')">
+                      {{ localTtsStatus.downloading === 'kokoro' ? 'Kokoro 下载中…' : '下载 Kokoro 包 · 365MB（100音色）' }}
+                    </button>
+                  </div>
+                </template>
+
+                <div v-if="voiceCache.some(v => v.group === 'speech')" class="ra-voice-group-label" style="margin-top: 8px;">系统语音（兜底）</div>
+                <div v-if="voiceCache.some(v => v.group === 'speech')" class="ra-voice-grid">
+                  <button
+                    v-for="voice in voiceCache.filter(v => v.group === 'speech')" :key="voice.id"
                     class="ra-voice-chip"
                     :class="{ active: selectedVoiceName === voice.id }"
                     @click="selectedVoiceName = voice.id; onVoiceChange()"
@@ -1353,13 +1399,19 @@ const isMobilePlatform = computed(() => {
   const ua = navigator.userAgent.toLowerCase()
   return /android|iphone|ipad|ipod/.test(ua) || /capacitor/.test(ua)
 })
-const ttsEngine = computed(() => isMobilePlatform.value ? 'speech' : 'edge')
+const ttsEngine = computed(() => {
+  // 第 3 层兜底：Edge 与本地都不可用 → 本次会话强制走系统语音
+  if (forceSpeechFallback.value) return 'speech'
+  // 用户显式选了系统语音，或移动平台 → 系统语音
+  if (selectedVoiceName.value.startsWith('speech:')) return 'speech'
+  return isMobilePlatform.value ? 'speech' : 'edge'
+})
 
 // ---- Web Speech API (Mobile) 状态 ----
 
 // ---- 状态 ----
 const isSpeechError = ref(false)
-const voiceCache = ref<Array<{ id: string; name: string; gender: string; style: string }>>([])
+const voiceCache = ref<Array<{ id: string; name: string; gender: string; style: string; group?: string }>>([])
 const isVoicesLoaded = ref(false)
 let ttsAbort: AbortController | null = null
 
@@ -1446,59 +1498,101 @@ function stopProxyHealthCheck() {
 }
 
 // ---- 音色加载 ----
-async function loadAllVoices() {
-  if (ttsEngine.value === 'speech') {
-    await loadSpeechVoices()
-  } else {
-    // 桌面端：始终展示 Edge 音色
-    const voices = EDGE_VOICES.map(v => ({ ...v, id: 'edge:' + v.id }))
-    voiceCache.value = voices
+// 本地离线语音包状态（三层架构第 2 层）
+const localTtsStatus = ref<{ melo: boolean; kokoro: boolean; downloading: string | null; downloadError: string | null } | null>(null)
+// 第 3 层兜底：Edge 与本地都不可用时，本次朗读会话强制切换系统语音
+const forceSpeechFallback = ref(false)
+let localStatusTimer: number | null = null
 
-    // 恢复偏好或选默认
-    const saved = localStorage.getItem('reader-voice')
-    if (saved && voices.some(v => v.id === saved)) {
-      selectedVoiceName.value = saved
-    } else {
-      selectedVoiceName.value = voices[0]?.id || ''
-    }
+async function refreshLocalTtsStatus() {
+  if (isMobilePlatform.value) return
+  try {
+    const resp = await fetch('http://localhost:3004/api/tts/local/status', { signal: AbortSignal.timeout(3000) })
+    if (resp.ok) localTtsStatus.value = await resp.json()
+  } catch {}
+}
 
-    isVoicesLoaded.value = true
+async function downloadLocalModel(model: 'melo' | 'kokoro') {
+  try {
+    const resp = await fetch('http://localhost:3004/api/tts/local/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+    })
+    const r = await resp.json()
+    if (!resp.ok) { showTtsToast(r.message || '启动下载失败', 3000); return }
+    showTtsToast(`开始下载${model === 'melo' ? ' MeloTTS' : ' Kokoro'}语音包（约${model === 'melo' ? 170 : 365}MB），完成后自动出现`, 4000)
+    // 轮询下载状态，完成后刷新音色列表
+    if (localStatusTimer) clearInterval(localStatusTimer)
+    localStatusTimer = window.setInterval(async () => {
+      await refreshLocalTtsStatus()
+      if (!localTtsStatus.value?.downloading) {
+        if (localStatusTimer) { clearInterval(localStatusTimer); localStatusTimer = null }
+        if (localTtsStatus.value?.downloadError) {
+          showTtsToast(`下载失败: ${localTtsStatus.value.downloadError}`, 5000)
+        } else {
+          showTtsToast('本地语音包安装完成', 3000)
+          await loadAllVoices()
+        }
+      }
+    }, 3000)
+  } catch {
+    showTtsToast('TTS 代理不可用，无法下载', 3000)
   }
 }
 
-async function loadSpeechVoices() {
+async function loadAllVoices() {
+  // 第 3 层（系统语音）在所有平台都加载，作为兜底分组展示
+  const speechVoices: Array<{ id: string; name: string; gender: string; style: string; group: string }> = []
   try {
-    const allVoices = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+    const all = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+      if (typeof window === 'undefined' || !window.speechSynthesis) { resolve([]); return }
       const v = window.speechSynthesis.getVoices()
       if (v.length > 0) { resolve(v); return }
       window.speechSynthesis.onvoiceschanged = () => resolve(window.speechSynthesis.getVoices())
-      setTimeout(() => resolve(window.speechSynthesis.getVoices() || []), 3000)
+      setTimeout(() => resolve(window.speechSynthesis.getVoices() || []), 2000)
     })
-
-    // 优先展示中文语音
-    const zhVoices = allVoices.filter(v => v.lang.startsWith('zh'))
-    const displayVoices = zhVoices.length > 0 ? zhVoices : allVoices
-
-    voiceCache.value = displayVoices.map(v => ({
-      id: 'speech:' + v.name,
-      name: v.name.replace(/^Google\s*/i, '').replace(/^Microsoft\s*/i, ''),
-      gender: '',
-      style: v.lang
-    }))
-
-    if (voiceCache.value.length === 0) {
-      voiceCache.value = [{ id: 'speech:default', name: '默认语音', gender: '', style: '' }]
+    const zh = all.filter(v => v.lang.startsWith('zh'))
+    for (const v of (zh.length > 0 ? zh : all).slice(0, 6)) {
+      speechVoices.push({ id: 'speech:' + v.name, name: v.name.replace(/^Google\s*/i, '').replace(/^Microsoft\s*/i, ''), gender: '', style: '系统', group: 'speech' })
     }
+  } catch {}
 
-    const saved = localStorage.getItem('reader-voice')
-    if (saved && voiceCache.value.some(v => v.id === saved)) {
-      selectedVoiceName.value = saved
-    } else {
-      selectedVoiceName.value = voiceCache.value[0]?.id || ''
-    }
-  } catch (e) {
-    console.warn('[TTS][Speech] 加载语音失败:', e)
-    voiceCache.value = [{ id: 'speech:default', name: '默认语音', gender: '', style: '' }]
+  if (ttsEngine.value === 'speech' && !forceSpeechFallback.value) {
+    voiceCache.value = speechVoices.length ? speechVoices : [{ id: 'speech:default', name: '默认语音', gender: '', style: '', group: 'speech' }]
+  } else {
+    // 桌面端：Edge 在线组 + 本地离线组 + 系统兜底组
+    void refreshLocalTtsStatus().then(() => {
+      const st = localTtsStatus.value
+      const localVoices: Array<{ id: string; name: string; gender: string; style: string; group: string }> = []
+      if (st?.melo) localVoices.push({ id: 'local:melo', name: 'MeloTTS', gender: '女', style: '离线', group: 'local' })
+      if (st?.kokoro) {
+        for (const sid of [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]) {
+          localVoices.push({ id: `local:kokoro:${sid}`, name: `Kokoro #${sid}`, gender: sid < 50 ? '女' : '男', style: '离线', group: 'local' })
+        }
+      }
+      const edgeVoices = EDGE_VOICES.map(v => ({ ...v, id: 'edge:' + v.id, group: 'edge' }))
+      voiceCache.value = [...edgeVoices, ...localVoices, ...speechVoices]
+      if (voiceCache.value.length === 0) {
+        voiceCache.value = [{ id: 'speech:default', name: '默认语音', gender: '', style: '', group: 'speech' }]
+      }
+      const saved = localStorage.getItem('reader-voice')
+      if (saved && voiceCache.value.some(v => v.id === saved)) {
+        selectedVoiceName.value = saved
+      } else {
+        selectedVoiceName.value = voiceCache.value[0]?.id || ''
+      }
+      isVoicesLoaded.value = true
+    })
+    return
+  }
+
+  // 恢复偏好或选默认
+  const saved = localStorage.getItem('reader-voice')
+  if (saved && voiceCache.value.some(v => v.id === saved)) {
+    selectedVoiceName.value = saved
+  } else {
+    selectedVoiceName.value = voiceCache.value[0]?.id || ''
   }
   isVoicesLoaded.value = true
 }
@@ -1544,8 +1638,9 @@ function getRateStr(): string {
   return (pct >= 0 ? '+' : '') + pct + '%'
 }
 
-// ---- Edge TTS 合成（通过本地代理服务器） ----
-// 带独立的超时控制（8s），超时即视为失败，避免干等后端 15s
+// ---- TTS 合成（通过本地代理服务器，服务端内部 Edge→本地降级） ----
+// 带独立的超时控制，超时即视为失败，避免干等
+let lastEngineNotified = '' // 记录上次提示过的引擎，避免每句都弹 toast
 async function synthesizeViaEdge(text: string, voice: string): Promise<Blob> {
   const timeoutCtrl = new AbortController()
   const timer = setTimeout(() => timeoutCtrl.abort(), TTS_FETCH_TIMEOUT)
@@ -1561,10 +1656,24 @@ async function synthesizeViaEdge(text: string, voice: string): Promise<Blob> {
     })
     if (!resp.ok) {
       const errBody = await resp.text().catch(() => '')
-      throw new Error(`TTS 代理返回 ${resp.status}: ${errBody}`)
+      let code = ''
+      try { code = JSON.parse(errBody)?.code || '' } catch {}
+      const e = new Error(`TTS 代理返回 ${resp.status}: ${errBody}`) as Error & { code?: string }
+      e.code = code
+      throw e
+    }
+    // 服务端降级提示：Edge 挂了走本地离线时，轻提示一次
+    const engine = resp.headers.get('X-TTS-Engine') || 'edge'
+    if (engine === 'local' && lastEngineNotified !== 'local') {
+      lastEngineNotified = 'local'
+      showTtsToast('在线朗读不可用，已切换本地离线语音', 3500)
+    } else if (engine === 'edge' && lastEngineNotified === 'local') {
+      lastEngineNotified = 'edge'
+      showTtsToast('在线朗读已恢复', 2500)
     }
     const ab = await resp.arrayBuffer()
-    return new Blob([ab], { type: 'audio/mpeg' })
+    const ct = resp.headers.get('Content-Type') || 'audio/mpeg'
+    return new Blob([ab], { type: ct })
   } catch (err: any) {
     // 区分"超时"和"被全局 abort（停止朗读）"
     if (ttsAbort?.signal.aborted) {
@@ -1643,6 +1752,7 @@ async function playEdgeSentence(index: number) {
     } catch (err: any) {
       if (err.name === 'AbortError') return
       if (gen !== ttsGeneration) return
+      lastServerErrorCode = err.code || ''
       console.warn(`[TTS] 第${index}句合成失败:`, err.message)
       handleEdgeError(index)
       return
@@ -1685,8 +1795,7 @@ async function playEdgeSentence(index: number) {
   })
 }
 
-// ---- Edge TTS 错误处理：重试 TTS_RETRY_BEFORE_SKIP 次后跳到下一句 ----
-// 关键改动：不再原地无限重试某一句导致整篇卡死，而是放弃问题句、保证流式体验
+// ---- Edge/本地 TTS 错误处理：重试 1 次 → 第 3 层兜底（系统语音）或跳过 ----
 function handleEdgeError(index: number) {
   isSpeechError.value = true
   const tries = (retryMap.get(index) || 0) + 1
@@ -1697,13 +1806,36 @@ function handleEdgeError(index: number) {
     showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
     setTimeout(() => { isSpeechError.value = false; playEdgeSentence(index) }, delay)
   } else {
-    // 重试已达上限：跳过该句，继续朗读下一句
     retryMap.delete(index)
+    // 重试已达上限：
+    // - 若错误码为 NO_LOCAL（服务端 Edge 与本地都失败）→ 启用第 3 层兜底，本会话改用系统语音
+    // - 否则跳过该句继续
+    if (forceSpeechFallback.value || lastServerErrorCode === 'NO_LOCAL') {
+      if (!forceSpeechFallback.value) {
+        forceSpeechFallback.value = true
+        showTtsToast('在线与离线语音均不可用，已切换系统语音朗读', 4000)
+        retryCount2.value = 0
+      }
+      isSpeechError.value = false
+      // 清空在飞的 Edge 预取，转用系统语音继续当前句
+      clearAudioCache()
+      ttsGeneration++
+      ttsAbort?.abort()
+      ttsAbort = null
+      releaseCurrentAudio()
+      playSpeechSentence(index)
+      return
+    }
     showTtsToast(`第${index + 1}句朗读失败，已跳过`, 2500)
     isSpeechError.value = false
     advanceToNext(index)
   }
 }
+
+// 最近一次服务端返回的错误码（用于识别 NO_LOCAL）
+let lastServerErrorCode = ''
+// 系统语音兜底的重试计数（独立于 retryMap，避免污染正常流）
+const retryCount2 = ref(0)
 
 // ---- Web Speech API (Mobile) 引擎 ----
 function stopSpeechSynthesis() {
@@ -1940,6 +2072,8 @@ function onParagraphClick(idx: number, e: MouseEvent) {
 // 音色切换
 function onVoiceChange() {
   try { localStorage.setItem('reader-voice', selectedVoiceName.value) } catch {}
+  forceSpeechFallback.value = false // 用户主动换音色 = 想重试在线链路
+  lastEngineNotified = ''
   if (ttsState !== 'idle') {
     const idx = currentSentenceIndex.value
     stopReadAloud()
@@ -2308,6 +2442,7 @@ onBeforeUnmount(() => {
   if (fullNavTimer) clearTimeout(fullNavTimer)
   if (nextChapterTimer) { clearTimeout(nextChapterTimer); nextChapterTimer = null }
   if (ttsToastTimer) { clearTimeout(ttsToastTimer); ttsToastTimer = null }
+  if (localStatusTimer) { clearInterval(localStatusTimer); localStatusTimer = null }
   document.removeEventListener('mousemove', handleMouseMove)
   document.removeEventListener('fullscreenchange', onFs)
   document.removeEventListener('keydown', handlePageKeydown)
@@ -3681,6 +3816,21 @@ onBeforeUnmount(() => {
 @media (max-width: 380px) {
   .ra-voice-grid { grid-template-columns: 1fr; }
 }
+/* 音色分组标签 */
+.ra-voice-group-label {
+  font-size: 10px; font-weight: 600; color: #94a3b8;
+  letter-spacing: 0.08em; margin-top: 4px;
+}
+/* 本地语音包下载 */
+.ra-local-download { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ra-download-btn {
+  padding: 8px 10px; border: 1.5px dashed #93c5fd; border-radius: 10px;
+  background: rgba(59,130,246,0.04); cursor: pointer;
+  font-size: 12px; font-weight: 500; color: #3b82f6; font-family: inherit;
+  transition: all 0.2s;
+}
+.ra-download-btn:hover:not(:disabled) { background: rgba(59,130,246,0.1); border-color: #3b82f6; }
+.ra-download-btn:disabled { opacity: 0.6; cursor: wait; }
 .ra-voice-chip {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 9px; border-radius: 10px;
@@ -4354,6 +4504,8 @@ onBeforeUnmount(() => {
 }
 .theme-dark .ra-voice-name { color: #c8daf8; }
 .theme-dark .ra-voice-style { color: #5e7294; }
+.theme-dark .ra-voice-group-label { color: #64748b; }
+.theme-dark .ra-download-btn { border-color: rgba(96,165,250,0.4); color: #60a5fa; background: rgba(96,165,250,0.06); }
 .theme-dark .ra-voice-chip.active .ra-voice-name { color: #93c5fd; }
 .theme-dark .ra-rate-row input[type="range"] { background: rgba(60, 100, 200, 0.1); }
 .theme-dark .ra-rate-row input[type="range"]::-webkit-slider-thumb { background: #4a80e0; }

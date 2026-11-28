@@ -162,19 +162,27 @@ function startTTSServer() {
     log('[TTS] msedge-tts 加载成功')
   } catch (err) {
     log(`[TTS] msedge-tts 加载失败: ${err.message}`)
-    return
+  }
+
+  // 三层架构第 2 层：本地离线引擎（模型放 userData，不进安装包）
+  let localTTS = null
+  try {
+    process.env.QR_TTS_MODELS_DIR = path.join(app.getPath('userData'), 'tts-models')
+    localTTS = require('../server/local-tts.cjs')
+    log(`[TTS] 本地离线引擎就绪，模型目录: ${process.env.QR_TTS_MODELS_DIR}`)
+  } catch (err) {
+    log(`[TTS] 本地离线引擎加载失败: ${err.message}`)
   }
 
   const REQUEST_TIMEOUT = 15000  // 15s 超时（之前 60s 太长）
 
-  /** 合成 + 超时 + 重试（微软服务偶发抖动/空音频） */
-  async function synthesizeWithRetry(text, voice, rate, volume, pitch, maxRetries = 2) {
+  /** Edge 合成 + 超时 + 重试（微软服务偶发抖动/空音频） */
+  async function edgeSynthesizeWithRetry(text, voice, rate, volume, pitch, maxRetries = 2) {
     let lastErr = null
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       const tts = new MsEdgeTTS()
       try {
         await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
-        // 签名是 toStream(input, options)：文本在前、韵律参数在后
         const { audioStream } = tts.toStream(text, { rate, volume, pitch })
         const chunks = []
         const collect = (async () => {
@@ -197,6 +205,33 @@ function startTTSServer() {
     throw lastErr
   }
 
+  /** 统一入口：三层降级（Edge → 本地离线 → 由前端兜底系统语音） */
+  function pickLocalFallback() {
+    if (!localTTS) return null
+    const st = localTTS.getStatus()
+    if (st.melo) return 'local:melo'
+    if (st.kokoro) return 'local:kokoro:0'
+    return null
+  }
+
+  async function synthesizeAny(text, voice, rate, volume, pitch) {
+    if (voice && voice.startsWith('local:')) {
+      if (!localTTS) throw Object.assign(new Error('本地离线引擎不可用'), { code: 'NO_LOCAL' })
+      return { buffer: await localTTS.synthesize(voice, text, rate), contentType: 'audio/wav', engine: 'local' }
+    }
+    if (!MsEdgeTTS) throw Object.assign(new Error('Edge TTS 不可用'), { code: 'NO_LOCAL' })
+    try {
+      return { buffer: await edgeSynthesizeWithRetry(text, voice || 'zh-CN-XiaoxiaoNeural', rate, volume, pitch), contentType: 'audio/mpeg', engine: 'edge' }
+    } catch (edgeErr) {
+      const fallback = pickLocalFallback()
+      if (!fallback) {
+        throw Object.assign(new Error(edgeErr.message), { code: 'NO_LOCAL' })
+      }
+      log(`[TTS] Edge 失败（${edgeErr.message}），降级本地离线 → ${fallback}`)
+      return { buffer: await localTTS.synthesize(fallback, text, rate), contentType: 'audio/wav', engine: 'local' }
+    }
+  }
+
   ttsServer = http.createServer(async (req, res) => {
     const startTime = Date.now()
     res.setHeader('Access-Control-Allow-Origin', '*')
@@ -208,6 +243,30 @@ function startTTSServer() {
     if (req.url === '/api/health' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ status: 'ok', proxy: TTS_PROXY || 'none' }))
+      return
+    }
+
+    // 本地离线语音包状态 / 下载
+    if (req.url === '/api/tts/local/status' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(localTTS ? localTTS.getStatus() : { melo: false, kokoro: false, downloading: null, downloadError: null }))
+      return
+    }
+    if (req.url === '/api/tts/local/download' && req.method === 'POST') {
+      let body = ''
+      req.on('data', c => { body += c.toString() })
+      req.on('end', async () => {
+        try {
+          const { model } = JSON.parse(body)
+          if (!localTTS) throw new Error('本地离线引擎不可用')
+          if (!['melo', 'kokoro'].includes(model)) throw new Error('无效模型名')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(await Promise.resolve(localTTS.downloadModel(model))))
+        } catch (error) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: '启动下载失败', message: error.message }))
+        }
+      })
       return
     }
 
@@ -233,15 +292,15 @@ function startTTSServer() {
             return
           }
           log(`[TTS] 批量: ${sentences.length}句, voice=${voice}, ${combinedText.length}字`)
-          const audioBuffer = await synthesizeWithRetry(combinedText, voice, rate, volume, pitch)
-          res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audioBuffer.length })
+          const { buffer: audioBuffer, contentType, engine } = await synthesizeAny(combinedText, voice, rate, volume, pitch)
+          res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': audioBuffer.length, 'X-TTS-Engine': engine })
           res.end(audioBuffer)
-          log(`[TTS] 批量完成: ${audioBuffer.length}bytes, ${Date.now() - startTime}ms`)
+          log(`[TTS] 批量完成: ${audioBuffer.length}bytes, ${Date.now() - startTime}ms (${engine})`)
         } catch (error) {
           log(`[TTS Batch] 错误: ${error.message}`)
-          const statusCode = error.message === 'TTS timeout' ? 504 : 500
+          const statusCode = error.code === 'NO_LOCAL' ? 503 : (error.message === 'TTS timeout' ? 504 : 500)
           res.writeHead(statusCode, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message }))
+          res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message, code: error.code || null }))
         }
       })
       return
@@ -264,14 +323,14 @@ function startTTSServer() {
             res.end(JSON.stringify({ error: '文本为空' }))
             return
           }
-          const audioBuffer = await synthesizeWithRetry(cleanText, voice, rate, volume, pitch)
-          res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audioBuffer.length })
+          const { buffer: audioBuffer, contentType, engine } = await synthesizeAny(cleanText, voice, rate, volume, pitch)
+          res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': audioBuffer.length, 'X-TTS-Engine': engine })
           res.end(audioBuffer)
         } catch (error) {
           log(`[TTS] 错误: ${error.message}`)
-          const statusCode = error.message === 'TTS timeout' ? 504 : 500
+          const statusCode = error.code === 'NO_LOCAL' ? 503 : (error.message === 'TTS timeout' ? 504 : 500)
           res.writeHead(statusCode, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message }))
+          res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message, code: error.code || null }))
         }
       })
       return
