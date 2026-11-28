@@ -66,15 +66,17 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 - Customizable bookmark titles
 
 ### 🔊 Read Aloud
-- **Edge TTS Engine**: Desktop defaults to Edge TTS with 6 Chinese neural voices, proxy auto-starts with Vite
-- **TTS Simplified**: Uses local proxy server (port 3004) only, auto-started by Vite dev server, no manual setup needed
-- **Sliding Window Prefetch**: Prefetches next 3 sentences while current one plays, eliminating gaps and stuttering
+- **Three-Layer Engine Architecture**: Edge online (default) → Local offline (optional install) → System voices (fallback), auto-degrading layer by layer — never goes silent
+- **Edge TTS Engine**: 6 Chinese neural voices via msedge-tts (actively maintained, adapts to Microsoft's new DRM checks), proxy auto-starts with Vite
+- **Local Offline Engine**: Built-in sherpa-onnx neural voices (MeloTTS 170MB / Kokoro 365MB·100 voices), fully offline; one-click voice pack download in the panel with system proxy support
+- **Smart Fallback**: Edge failure auto-switches to local offline with toast notice; if local is unavailable too, session falls back to system voices
+- **Number Reading Preprocessing**: Auto-converts "2026-11-28" style text into proper Chinese readings
+- **Sliding Window Prefetch**: Prefetches next 3 sentences (1 for local engine) while current one plays
+- **Local Synthesis Serialization**: CPU synthesis FIFO queue — first sentence gets full CPU, seamless pipelining during playback
 - **Skip on Fail**: Retries once per sentence then auto-skips, never gets stuck on one sentence
-- **Server-Side Retry**: Auto-retries up to 2 times when Edge TTS returns empty audio
-- **15s Timeout Protection**: Dual timeout on frontend and backend, no infinite waiting
-- **Mobile SpeechSynthesis**: Android/iOS uses browser built-in engine, zero network dependency
+- **Ghost Voice Fallback**: System voice failures auto-switch to the browser's default engine
 - **Read Aloud Panel UI**: Gradient play button + breathing pulse animation + wave bars
-- **Voice Chip Grid**: Visual voice selection (male blue / female pink avatars + style tags)
+- **Voice Chip Grid**: Grouped by engine (Online Edge / Offline Local / System), Chinese voice names, male blue / female pink avatars
 - **Bottom Bar Status Indicator**: Blue breathing dot when playing, orange solid when paused
 - **Speed Control**: 0.5x ~ 1.5x adjustable
 - **Pause/Resume**: Precise position save and restore
@@ -118,7 +120,8 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 | **UI Components** | Element Plus | 2.14 |
 | **Data Storage** | OPFS (IndexedDB Fallback) | Native API |
 | **Database Library** | Dexie.js (Fallback) | 4.4.2 |
-| **TTS Engine** | SpeechSynthesis + edge-tts-universal | Native + 1.4 |
+| **TTS Online Engine** | msedge-tts | 2.1.1 |
+| **TTS Offline Engine** | sherpa-onnx-node (MeloTTS / Kokoro) | 2.0.1 |
 | **Desktop App** | Electron + electron-builder | 42.3 + 26.8 |
 
 ### Format Parsing Libraries
@@ -549,7 +552,15 @@ A: OPFS supports Chrome 102+, Edge 102+, Firefox 111+, Safari 17.4+. You can che
 
 ### Q: How does Read Aloud work?
 
-A: Read Aloud uses Edge TTS via a local proxy server (port 3004) that auto-starts with the Vite dev server. Open any book and click the Read Aloud button in the bottom control bar. No server setup required.
+A: Read Aloud uses a three-layer engine architecture: Edge TTS online synthesis by default (best quality), auto-degrading to local offline voices when Edge is unavailable, then to system voices as the last resort. Open any book and click the Read Aloud button in the bottom control bar. The TTS proxy server (port 3004) auto-starts with the Vite dev server — no setup required.
+
+### Q: What are the local offline voice packs and how do I download them?
+
+A: Local voice packs are sherpa-onnx based offline neural voices (MeloTTS ~170MB / Kokoro ~365MB·100 voices). Once downloaded, they work fully offline. Click the download button in the "Offline · Local" group of the Read Aloud panel — download follows your system proxy automatically. Models are stored in `%APPDATA%/QReader/tts-models/` and don't affect installer size. Note: local synthesis runs on CPU at ~0.7-0.8x realtime, so continuous reading may pause — best used as an offline backup; prefer online voices for daily reading.
+
+### Q: Why is my shelf empty / where did my imported books go?
+
+A: Reading data lives inside each browser — **data does not sync between browsers**, so check the same browser you used when importing. If the shelf suddenly becomes empty (e.g. after a system freeze), a storage file may be corrupted; the app auto-skips corrupted files and logs their paths in the console. Regular exports via "Export Data" are recommended.
 
 ### Q: Which browsers support Read Aloud?
 
@@ -570,16 +581,23 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 ### ✨ Read Aloud (TTS)
 
 #### New Features
-- **Sliding Window Prefetch**: Prefetch expanded from 1 to 3 sentences (Map cache + pendingSet dedup), eliminating read aloud stuttering
+- **Three-Layer Engine Architecture**: Edge online (default) → Local offline MeloTTS/Kokoro (optional install) → System voices (fallback), auto-degrading
+- **Local Offline Neural Voices**: sherpa-onnx + MeloTTS/Kokoro models, one-click pack download in panel (system proxy aware + extraction validation), fully offline
+- **Local Synthesis Serialization**: CPU synthesis FIFO queue (fp32 measured faster than int8; GPU yields no gain for VITS), first sentence gets full CPU
+- **Number Reading Preprocessing**: Auto-converts years/decimals/numerals into Chinese readings
+- **Engine Switch Notice**: Server signals degradation via `X-TTS-Engine` response header, frontend toasts the switch
+- **Sliding Window Prefetch**: Prefetch expanded from 1 to 3 sentences (Map cache + pendingSet dedup; 1 for local engine to avoid timeout), eliminating read aloud stuttering
 - **Skip on Fail**: Retries once per sentence then auto-skips to next, never stuck on one sentence
 - **Frontend 15s Timeout**: Independent fetch timeout, replacing backend 15s idle wait
 - **Read Aloud Panel Redesign**: Gradient play button + breathing pulse + wave bar animation + status pill
-- **Voice Chip Grid**: Dropdown replaced with 2-column chip grid (male blue / female pink avatars + style tags)
+- **Voice Chip Grid**: Dropdown replaced with 2-column chip grid, grouped by engine (Online Edge / Offline Local / System)
+- **System Voice Friendly Names**: Chinese names (慧慧/康康/瑶瑶), dedup by voice.name (Windows lists OneCore/SAPI duplicates)
+- **Ghost Voice Fallback**: System voice failures auto-switch to the browser default engine on retry
 - **Bottom Bar Status Indicator**: Blue breathing dot + pause icon when playing, orange solid when paused
 - **Server-Side Retry**: Auto-retries up to 2 times when Edge TTS returns empty audio
 - **Edge TTS Support**: 6 Edge Chinese neural voices (Xiaoxiao, Xiaoyi, Yunjian, Yunxi, Yunxia, Yunyang)
 - **TTS Proxy Server**: Node.js proxy on port 3004, start with `npm run server`
-- **Auto-scroll During Read Aloud**: Automatically tracks and scrolls to the current sentence position
+- **Auto-scroll During Read Aloud**: Automatically tracks and scrolls to the current sentence position (auto page turns in page mode)
 - **Enhanced Read Aloud Highlighting**: Current sentence highlight with rounded corners and shadow effects, theme-adaptive
 - **Auto Chapter Advance**: Automatically continues to next chapter when reaching chapter end
 - **TTS Error Toasts**: User-visible notifications (proxy unavailable, synthesis failed, etc.)
@@ -587,6 +605,8 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 - **Pause/Resume**: Saves playback position, resumes from exact second
 
 #### Bug Fixes
+- **Wrong TTS Content (Critical)**: Fixed msedge-tts API misuse where every sentence read "[object Object]" (`toStream(input, options)` takes two positional args)
+- **Edge TTS Total Failure (Critical)**: Microsoft DRM rotation rejected edge-tts-universal (unmaintained) WebSocket handshakes with 403; switched to actively maintained msedge-tts
 - **TTS Ghost Chain**: Fixed ghost async chain running after `stopReadAloud()` causing sentence jumping (`ttsGeneration` counter)
 - **Paragraph Jump Ghost Chain**: Fixed `onParagraphClick` not incrementing `ttsGeneration`, allowing stale prefetch and retry setTimeout to execute
 - **SpeechSynthesis Retry Counter**: Fixed mobile `handleSpeechError` using global `retryCount` causing cross-sentence accumulation and premature session stop, changed to per-index `retryMap`
@@ -603,8 +623,10 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 - **HTML Sanitization Pipeline**: Introduced DOMPurify (`src/utils/sanitize.ts`) — all parser output is sanitized against a whitelist before rendering, preventing script injection (XSS) from malicious ebooks
 - **Defensive Re-Sanitization**: Chapter content is re-sanitized when opening a book, covering legacy books imported before the sanitization pipeline existed
 - **PDF Annotations in Backup**: PDF pen/highlighter annotations migrated from localStorage to OPFS, now included in "Export Data" backups; legacy localStorage data auto-migrates on first access
+- **Corrupted Storage Tolerance**: Corrupted OPFS JSON files are auto-skipped (hard-freeze/power-loss artifacts no longer break the shelf or import), with per-book isolation and corruption paths logged
 
 #### Bug Fixes
+- **Shelf Load Failure / Import Broken (Freeze Aftermath)**: Fixed `readJSON` throwing SyntaxError on OPFS files corrupted by a hard system freeze, which made `getAllBooks` fail wholesale and the shelf appear permanently empty
 - **MOBI Tag Filtering Dead Code**: Fixed byte-check ordering that made the tag-filtering branch unreachable, plus HTML escaping on output
 - **Shelf Memory Usage**: Book list now uses lightweight metadata reads (`getBookMeta`), no longer loading each book's raw file into memory (20 × 50MB books: ~1GB RAM → metadata + covers only)
 - **LAN Exposure**: TTS proxy and Electron static server now bind explicitly to `127.0.0.1` instead of all network interfaces
@@ -616,6 +638,7 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 
 #### Build
 - **Installer Size Reduction**: Removed `node_modules/**/*` from electron-builder files list — devDependencies (vite/typescript/canvas native module) are no longer bundled into installers
+- **Native Module Unpacking**: sherpa-onnx native bindings asarUnpacked; server directory included in packaging
 
 ### 🎨 UI / Theme
 
@@ -629,6 +652,11 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 - **Glassmorphism Effect**: Right panel with `backdrop-filter: blur(16px)` frosted glass effect
 - **Lucide SVG Icons**: All functional buttons replaced with vector SVG icons
 - **Card-style Settings**: Settings panel organized into card groups
+- **Bottom Bar Icon + Label**: Buttons now show "icon on top + Simplified Chinese label below" (首页/目录/笔记/书签/朗读/设置/全屏), replacing hard-to-read traditional single-character buttons
+- **Shelf Card Enrichment**: Format tag on cover + progress bar + author + reading time + sorted by recent reading
+- **Settings Level Display**: Current level number shown next to font size/weight/line-height labels
+- **Notes Chapter Filter**: Chapter dropdown filter added to the annotations panel
+- **Unified Panel Width**: Bottom panels narrowed to 360px
 
 #### Improvements
 - **Unified Color Scheme**: Primary color changed to Tailwind Blue (`#3b82f6`)
