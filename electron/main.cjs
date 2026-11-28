@@ -174,7 +174,8 @@ function startTTSServer() {
       const tts = new MsEdgeTTS()
       try {
         await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
-        const { audioStream } = tts.toStream({ input: text, rate, volume, pitch })
+        // 签名是 toStream(input, options)：文本在前、韵律参数在后
+        const { audioStream } = tts.toStream(text, { rate, volume, pitch })
         const chunks = []
         const collect = (async () => {
           for await (const chunk of audioStream) chunks.push(chunk)
