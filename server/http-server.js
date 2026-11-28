@@ -1,45 +1,57 @@
 import http from 'http';
-import { execSync } from 'child_process';
-import { EdgeTTS } from 'edge-tts-universal';
+import msedgeTTS from 'msedge-tts';
+
+const { MsEdgeTTS, OUTPUT_FORMAT } = msedgeTTS;
 
 const PORT = 3004;
 const REQUEST_TIMEOUT = 15000; // 15s 超时
 const MAX_BODY_SIZE = 1024 * 1024; // 请求体上限 1MB，防止恶意大包耗尽内存
 
-// 代理配置：环境变量 TTS_PROXY > Windows 系统代理 > 无代理
-function detectSystemProxy() {
+/**
+ * 合成一段文本为 MP3 Buffer。
+ * 使用 msedge-tts（2026-10 仍活跃维护，适配微软新 DRM 校验）。
+ * 旧库 edge-tts-universal 的 WebSocket 握手被微软 403 拒绝（DRM 轮换后未跟进）。
+ */
+async function synthesize(text, voice, rate, volume, pitch) {
+  const tts = new MsEdgeTTS();
   try {
-    const output = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable', { encoding: 'utf8' });
-    const enabled = /0x1/i.test(output);
-    if (!enabled) return '';
-    const serverOutput = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer', { encoding: 'utf8' });
-    const match = serverOutput.match(/REG_SZ\s+(.+)/);
-    if (match) {
-      let proxy = match[1].trim();
-      if (proxy && !proxy.startsWith('http')) proxy = 'http://' + proxy;
-      console.log(`[TTS] 检测到系统代理: ${proxy}`);
-      return proxy;
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream({ input: text, rate, volume, pitch });
+    const chunks = [];
+    for await (const chunk of audioStream) chunks.push(chunk);
+    const buffer = Buffer.concat(chunks);
+    if (buffer.length === 0) throw new Error('No audio was received');
+    return buffer;
+  } finally {
+    try { tts.close(); } catch {}
+  }
+}
+
+/** 带超时与重试的合成（微软服务偶发空音频/抖动） */
+async function synthesizeWithRetry(text, voice, rate, volume, pitch, maxRetries = 2) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('TTS 合成超时')), REQUEST_TIMEOUT)
+      );
+      const buffer = await Promise.race([
+        synthesize(text, voice, rate, volume, pitch),
+        timeout
+      ]);
+      if (buffer.length > 0) return buffer;
+      console.log(`[TTS] 第${attempt}次: 收到空音频${attempt < maxRetries ? '，重试...' : ''}`);
+      lastErr = new Error('No audio was received');
+    } catch (err) {
+      lastErr = err;
+      console.log(`[TTS] 第${attempt}次失败: ${err.message}${attempt < maxRetries ? '，重试...' : ''}`);
+      if (attempt < maxRetries) await new Promise(r => setTimeout(r, 800));
     }
-  } catch (e) {
-    // 非 Windows 或注册表不可用
   }
-  return '';
+  throw lastErr;
 }
 
-const PROXY = process.env.TTS_PROXY || detectSystemProxy() || '';
-
-function getTTSOptions(voice, rate, volume, pitch) {
-  const opts = { rate, volume, pitch };
-  // 仅当用户显式设置 TTS_PROXY 环境变量时才使用代理
-  const envProxy = process.env.TTS_PROXY;
-  if (envProxy) {
-    opts.proxy = envProxy;
-    console.log('[TTS] 使用代理:', envProxy);
-  } else {
-    console.log('[TTS] 直连（未设置 TTS_PROXY 环境变量）');
-  }
-  return opts;
-}
+const PROXY = process.env.TTS_PROXY || ''; // msedge-tts 直连稳定，代理仅在显式配置时提示
 
 const server = http.createServer(async (req, res) => {
   // CORS
@@ -93,9 +105,7 @@ const server = http.createServer(async (req, res) => {
 
         console.log(`[TTS] 批量请求: ${sentences.length}句, voice=${voice}, rate=${rate}, total=${combinedText.length}字`);
 
-        const tts = new EdgeTTS(combinedText, voice, getTTSOptions(voice, rate, volume, pitch));
-        const result = await tts.synthesize();
-        const audioBuffer = Buffer.from(await result.audio.arrayBuffer());
+        const audioBuffer = await synthesizeWithRetry(combinedText, voice, rate, volume, pitch);
 
         res.writeHead(200, {
           'Content-Type': 'audio/mpeg',
@@ -141,25 +151,8 @@ const server = http.createServer(async (req, res) => {
 
         console.log(`[TTS] 请求: voice=${voice}, rate=${rate}, text="${cleanText.substring(0, 50)}..."`);
 
-        // 带重试的合成（微软 Edge TTS 服务间歇性返回空音频）
-        const MAX_RETRIES = 2;
-        let audioBuffer = null;
-        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-          const tts = new EdgeTTS(cleanText, voice, getTTSOptions(voice, rate, volume, pitch));
-          const timeout = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('TTS 合成超时')), REQUEST_TIMEOUT)
-          );
-          try {
-            const result = await Promise.race([tts.synthesize(), timeout]);
-            audioBuffer = Buffer.from(await result.audio.arrayBuffer());
-            if (audioBuffer.length > 0) break;
-            console.log(`[TTS] 第${attempt}次: 收到空音频，重试...`);
-          } catch (err) {
-            console.log(`[TTS] 第${attempt}次失败: ${err.message}${attempt < MAX_RETRIES ? '，重试...' : ''}`);
-            if (attempt === MAX_RETRIES) throw err;
-            await new Promise(r => setTimeout(r, 1000));
-          }
-        }
+        // 带超时与重试的合成
+        const audioBuffer = await synthesizeWithRetry(cleanText, voice, rate, volume, pitch);
 
         res.writeHead(200, {
           'Content-Type': 'audio/mpeg',

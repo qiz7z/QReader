@@ -152,16 +152,49 @@ function detectSystemProxy() {
 const TTS_PROXY = process.env.TTS_PROXY || detectSystemProxy()
 
 function startTTSServer() {
-  let EdgeTTS
+  let MsEdgeTTS, OUTPUT_FORMAT
   try {
-    EdgeTTS = require('edge-tts-universal').EdgeTTS
-    log('[TTS] edge-tts-universal 加载成功')
+    // msedge-tts（2026-10 仍活跃维护）：旧库 edge-tts-universal 的 WS 握手
+    // 被微软新 DRM 校验 403 拒绝，且该库已停止跟进
+    const mod = require('msedge-tts')
+    MsEdgeTTS = mod.MsEdgeTTS
+    OUTPUT_FORMAT = mod.OUTPUT_FORMAT
+    log('[TTS] msedge-tts 加载成功')
   } catch (err) {
-    log(`[TTS] edge-tts-universal 加载失败: ${err.message}`)
+    log(`[TTS] msedge-tts 加载失败: ${err.message}`)
     return
   }
 
   const REQUEST_TIMEOUT = 15000  // 15s 超时（之前 60s 太长）
+
+  /** 合成 + 超时 + 重试（微软服务偶发抖动/空音频） */
+  async function synthesizeWithRetry(text, voice, rate, volume, pitch, maxRetries = 2) {
+    let lastErr = null
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      const tts = new MsEdgeTTS()
+      try {
+        await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+        const { audioStream } = tts.toStream({ input: text, rate, volume, pitch })
+        const chunks = []
+        const collect = (async () => {
+          for await (const chunk of audioStream) chunks.push(chunk)
+          return Buffer.concat(chunks)
+        })()
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TTS timeout')), REQUEST_TIMEOUT))
+        const audioBuffer = await Promise.race([collect, timeout])
+        if (audioBuffer.length > 0) return audioBuffer
+        lastErr = new Error('No audio was received')
+        log(`[TTS] 第${attempt}次: 空音频${attempt < maxRetries ? '，重试...' : ''}`)
+      } catch (err) {
+        lastErr = err
+        log(`[TTS] 第${attempt}次失败: ${err.message}${attempt < maxRetries ? '，重试...' : ''}`)
+      } finally {
+        try { tts.close() } catch (e) {}
+      }
+      if (attempt < maxRetries) await new Promise(r => setTimeout(r, 800))
+    }
+    throw lastErr
+  }
 
   ttsServer = http.createServer(async (req, res) => {
     const startTime = Date.now()
@@ -199,12 +232,7 @@ function startTTSServer() {
             return
           }
           log(`[TTS] 批量: ${sentences.length}句, voice=${voice}, ${combinedText.length}字`)
-          const ttsOpts = { rate, volume, pitch }
-          if (TTS_PROXY) ttsOpts.proxy = TTS_PROXY
-          const tts = new EdgeTTS(combinedText, voice, ttsOpts)
-          const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TTS timeout')), REQUEST_TIMEOUT))
-          const result = await Promise.race([tts.synthesize(), timeout])
-          const audioBuffer = Buffer.from(await result.audio.arrayBuffer())
+          const audioBuffer = await synthesizeWithRetry(combinedText, voice, rate, volume, pitch)
           res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audioBuffer.length })
           res.end(audioBuffer)
           log(`[TTS] 批量完成: ${audioBuffer.length}bytes, ${Date.now() - startTime}ms`)
@@ -235,12 +263,7 @@ function startTTSServer() {
             res.end(JSON.stringify({ error: '文本为空' }))
             return
           }
-          const ttsOpts = { rate, volume, pitch }
-          if (TTS_PROXY) ttsOpts.proxy = TTS_PROXY
-          const tts = new EdgeTTS(cleanText, voice, ttsOpts)
-          const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TTS timeout')), REQUEST_TIMEOUT))
-          const result = await Promise.race([tts.synthesize(), timeout])
-          const audioBuffer = Buffer.from(await result.audio.arrayBuffer())
+          const audioBuffer = await synthesizeWithRetry(cleanText, voice, rate, volume, pitch)
           res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audioBuffer.length })
           res.end(audioBuffer)
         } catch (error) {
