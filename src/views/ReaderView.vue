@@ -300,32 +300,40 @@
     <!-- 底部控制栏 -->
     <div class="bottom-bar" :class="{ hidden: uiHidden }" role="toolbar" aria-label="阅读控制" @click.stop>
         <button type="button" class="bot-btn" @click="router.push('/')" title="返回首页" aria-label="返回首页">
-          <span class="bot-han" aria-hidden="true">歸</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
+          <span class="bot-label">首页</span>
         </button>
         <div class="bot-divider" aria-hidden="true"></div>
         <button type="button" class="bot-btn" @click="showTocPanel=!showTocPanel" :class="{ active: showTocPanel }" title="目录" aria-label="目录" :aria-pressed="showTocPanel">
-          <span class="bot-han" aria-hidden="true">錄</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="5" x2="21" y2="5"/><line x1="3" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="21" y2="14"/><line x1="8" y1="19" x2="14" y2="19"/></svg>
+          <span class="bot-label">目录</span>
         </button>
         <button type="button" class="bot-btn" @click="toggleRight('annotations')" :class="{ active: rightPanel === 'annotations' }" title="划线笔记" aria-label="划线笔记" :aria-pressed="rightPanel === 'annotations'">
-          <span class="bot-han" aria-hidden="true">筆</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          <span class="bot-label">笔记</span>
         </button>
         <button type="button" class="bot-btn" @click="toggleRight('bookmarks')" :class="{ active: rightPanel === 'bookmarks' }" title="书签" aria-label="书签" :aria-pressed="rightPanel === 'bookmarks'">
-          <span class="bot-han" aria-hidden="true">簽</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span class="bot-label">书签</span>
         </button>
         <button type="button" class="bot-btn" @click="toggleRight('readAloud')" :class="{ active: rightPanel === 'readAloud', 'tts-playing': isReadAloudPlaying, 'tts-paused': isTtsActive && !isReadAloudPlaying }" title="朗读" aria-label="朗读" :aria-pressed="rightPanel === 'readAloud'">
-          <span v-if="!isReadAloudPlaying && !(isTtsActive && !isReadAloudPlaying)" class="bot-han" aria-hidden="true">讀</span>
-          <span v-else-if="isTtsActive && !isReadAloudPlaying" class="bot-han bot-han-sm" aria-hidden="true">暫停</span>
-          <span v-else class="bot-han" aria-hidden="true">讀</span>
+          <svg v-if="isReadAloudPlaying" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          <svg v-else viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          <span class="bot-label">{{ isTtsActive && !isReadAloudPlaying ? '暂停' : '朗读' }}</span>
         </button>
         <button type="button" class="bot-btn" @click="toggleRight('shelf')" :class="{ active: rightPanel === 'shelf' }" title="书架" aria-label="书架" :aria-pressed="rightPanel === 'shelf'">
-          <span class="bot-han" aria-hidden="true">書</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span class="bot-label">书架</span>
         </button>
         <button type="button" class="bot-btn" @click="toggleRight('settings')" :class="{ active: rightPanel === 'settings' }" title="设置" aria-label="设置" :aria-pressed="rightPanel === 'settings'">
-          <span class="bot-han" aria-hidden="true">設</span>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="bot-label">设置</span>
         </button>
         <div class="bot-divider" aria-hidden="true"></div>
         <button type="button" class="bot-btn" @click="toggleFullscreen" :title="isFullscreen ? '退出全屏' : '全屏阅读'" :aria-label="isFullscreen ? '退出全屏' : '全屏阅读'" :aria-pressed="isFullscreen">
-          <span class="bot-han" aria-hidden="true">全</span>
+          <svg v-if="isFullscreen" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <svg v-else viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          <span class="bot-label">{{ isFullscreen ? '退出' : '全屏' }}</span>
         </button>
       </div>
 
@@ -3158,44 +3166,44 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-/* 楷体单字：纸墨气韵 */
-.bot-han {
+/* 图标 + 文字标签：清晰易读，保留纸墨气韵 */
+.bot-label {
   font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", "Songti SC", serif;
-  font-size: 19px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
-  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 82%, var(--qr-accent, #b7791f) 18%);
-  letter-spacing: 0.04em;
-  transition:
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    letter-spacing var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
+  letter-spacing: 0.14em;
+  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 72%, var(--qr-accent, #b7791f) 28%);
   pointer-events: none;
   user-select: none;
+  white-space: nowrap;
+  transition: color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
 }
-.bot-han-sm {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  color: var(--qr-accent, #b7791f);
+.bot-btn svg {
+  pointer-events: none;
+  flex-shrink: 0;
+  opacity: 0.85;
+  transition: opacity var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
 }
+.bot-btn:hover svg { opacity: 1; }
 
-/* 圆形柔纸按钮：安静、可触达、有选中锚点 */
+/* 纵向图标+文字按钮：安静、可触达、有选中态 */
 .bot-btn {
-  --bot-size: 46px;
-  width: var(--bot-size);
-  min-width: var(--bot-size);
-  height: var(--bot-size);
+  --bot-size: 50px;
+  min-width: 52px;
+  height: 50px;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: 50%;
+  border-radius: 14px;
   position: relative;
-  padding: 0;
+  padding: 0 8px;
   margin: 0;
   cursor: pointer;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   flex-shrink: 0;
   white-space: nowrap;
   color: var(--qr-text-secondary, #667085);
@@ -3210,29 +3218,13 @@ onBeforeUnmount(() => {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
-.bot-btn::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 5px;
-  width: 0;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--qr-accent, #b7791f);
-  transform: translateX(-50%);
-  opacity: 0;
-  transition:
-    width var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    opacity var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-  pointer-events: none;
-}
 .bot-btn:hover {
   background: color-mix(in srgb, var(--qr-surface-muted, #f3eadc) 72%, transparent);
   border-color: color-mix(in srgb, var(--qr-border, rgba(143, 105, 62, 0.16)) 80%, transparent);
   box-shadow: 0 2px 10px rgba(92, 64, 35, 0.06);
   transform: translateY(-1px);
 }
-.bot-btn:hover .bot-han {
+.bot-btn:hover .bot-label {
   color: var(--qr-text-primary, #1f2937);
 }
 .bot-btn:active {
@@ -3248,7 +3240,7 @@ onBeforeUnmount(() => {
   border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 45%, transparent);
 }
 
-/* 选中态：暖纸浮起 + 底部墨点 */
+/* 选中态：暖纸浮起 + 墨色加深 */
 .bot-btn.active {
   background: color-mix(in srgb, var(--qr-surface-solid, #fffaf2) 88%, var(--qr-accent, #b7791f) 6%);
   border-color: var(--qr-border-strong, rgba(143, 105, 62, 0.28));
@@ -3256,13 +3248,9 @@ onBeforeUnmount(() => {
     0 1px 0 rgba(255, 255, 255, 0.65) inset,
     0 2px 8px rgba(92, 64, 35, 0.08);
 }
-.bot-btn.active .bot-han {
-  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 70%, var(--qr-accent, #b7791f) 30%);
+.bot-btn.active .bot-label {
+  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 62%, var(--qr-accent, #b7791f) 38%);
   font-weight: 600;
-}
-.bot-btn.active::after {
-  width: 12px;
-  opacity: 0.9;
 }
 
 /* TTS 播放：琥珀呼吸边 */
@@ -3273,14 +3261,8 @@ onBeforeUnmount(() => {
               0 0 14px color-mix(in srgb, var(--qr-accent, #b7791f) 18%, transparent);
   animation: bot-tts-pulse 2.4s var(--qr-ease, cubic-bezier(0.22, 1, 0.36, 1)) infinite;
 }
-.bot-btn.tts-playing .bot-han {
+.bot-btn.tts-playing .bot-label {
   color: var(--qr-accent, #b7791f);
-  letter-spacing: 0.12em;
-}
-.bot-btn.tts-playing::after {
-  width: 14px;
-  opacity: 1;
-  background: var(--qr-accent, #b7791f);
 }
 /* TTS 暂停 */
 .bot-btn.tts-paused {
@@ -3289,13 +3271,8 @@ onBeforeUnmount(() => {
   box-shadow: none;
   animation: none;
 }
-.bot-btn.tts-paused .bot-han {
+.bot-btn.tts-paused .bot-label {
   color: var(--qr-accent, #b7791f);
-}
-.bot-btn.tts-paused::after {
-  width: 8px;
-  opacity: 0.55;
-  background: var(--qr-accent, #b7791f);
 }
 
 @keyframes bot-tts-pulse {
@@ -3311,13 +3288,20 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .bot-btn,
-  .bot-han,
+  .bot-label,
   .bottom-bar {
     transition: none !important;
   }
   .bot-btn.tts-playing {
     animation: none;
   }
+}
+
+/* 窄屏压缩：按钮收窄、字号微降 */
+@media (max-width: 480px) {
+  .bot-btn { min-width: 44px; padding: 0 4px; }
+  .bot-label { font-size: 9.5px; letter-spacing: 0.06em; }
+  .bot-divider { margin: 0 2px; }
 }
 
 .bot-divider {
@@ -3344,18 +3328,19 @@ onBeforeUnmount(() => {
     min-height: 56px;
   }
   .bot-btn {
-    --bot-size: 40px;
+    min-width: 42px;
+    height: 46px;
+    padding: 0 3px;
+    gap: 2px;
   }
-  .bot-han {
-    font-size: 16px;
-  }
-  .bot-han-sm {
-    font-size: 11px;
-    letter-spacing: 0.12em;
+  .bot-btn svg { width: 17px; height: 17px; }
+  .bot-label {
+    font-size: 9px;
+    letter-spacing: 0.04em;
   }
   .bot-divider {
     height: 18px;
-    margin: 0 2px;
+    margin: 0 1px;
   }
 }
 .highlighter-btn.active {
@@ -4203,21 +4188,21 @@ onBeforeUnmount(() => {
   box-shadow: none;
   color: #8ea4c4;
 }
-.theme-dark .bot-han { color: #b6c8e8; }
+.theme-dark .bot-label { color: #b6c8e8; }
 .theme-dark .bot-btn:hover {
   background: rgba(100, 140, 220, 0.12);
   border-color: rgba(100, 150, 255, 0.22);
   box-shadow: 0 2px 12px rgba(80, 120, 220, 0.12);
   color: #e8d8c0;
 }
-.theme-dark .bot-btn:hover .bot-han { color: #e8d8c0; }
+.theme-dark .bot-btn:hover .bot-label { color: #e8d8c0; }
 .theme-dark .bot-btn.active {
   background: rgba(80, 120, 220, 0.16);
   border-color: rgba(124, 179, 245, 0.35);
   box-shadow: 0 1px 0 rgba(160, 190, 255, 0.08) inset, 0 2px 10px rgba(60, 100, 200, 0.15);
   color: #c8daf8;
 }
-.theme-dark .bot-btn.active .bot-han { color: #dce8ff; }
+.theme-dark .bot-btn.active .bot-label { color: #dce8ff; }
 .theme-dark .bot-btn.active::after { background: #7cb3f5; }
 .theme-dark .bot-btn.tts-playing {
   background: rgba(196, 168, 74, 0.12);
@@ -4225,14 +4210,14 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 1px rgba(196, 168, 74, 0.12), 0 0 16px rgba(196, 168, 74, 0.18);
   color: #d4a040;
 }
-.theme-dark .bot-btn.tts-playing .bot-han { color: #d4a040; letter-spacing: 0.12em; }
+.theme-dark .bot-btn.tts-playing .bot-label { color: #d4a040; letter-spacing: 0.12em; }
 .theme-dark .bot-btn.tts-playing::after { background: #d4a040; }
 .theme-dark .bot-btn.tts-paused {
   background: rgba(196, 168, 74, 0.08);
   border-color: rgba(196, 168, 74, 0.28);
   color: #d4a040;
 }
-.theme-dark .bot-btn.tts-paused .bot-han { color: #d4a040; }
+.theme-dark .bot-btn.tts-paused .bot-label { color: #d4a040; }
 .theme-dark .bot-divider {
   background: linear-gradient(180deg, transparent, rgba(100, 140, 220, 0.35), transparent);
 }
@@ -4510,18 +4495,18 @@ onBeforeUnmount(() => {
   -webkit-backdrop-filter: blur(22px) saturate(1.4);
   box-shadow: 0 10px 28px rgba(46, 74, 46, 0.1), 0 1px 0 rgba(255,255,255,0.55) inset;
 }
-.theme-green .bot-han { color: #3a5a3a; }
+.theme-green .bot-label { color: #3a5a3a; }
 .theme-green .bot-btn:hover {
   background: rgba(90, 158, 66, 0.1);
   border-color: rgba(90, 158, 66, 0.25);
 }
-.theme-green .bot-btn:hover .bot-han { color: #2d4a2d; }
+.theme-green .bot-btn:hover .bot-label { color: #2d4a2d; }
 .theme-green .bot-btn.active {
   background: rgba(232, 248, 220, 0.95);
   border-color: rgba(90, 158, 66, 0.4);
   box-shadow: 0 1px 0 rgba(255,255,255,0.6) inset, 0 2px 8px rgba(90, 158, 66, 0.12);
 }
-.theme-green .bot-btn.active .bot-han { color: #2e7a38; }
+.theme-green .bot-btn.active .bot-label { color: #2e7a38; }
 .theme-green .bot-btn.active::after { background: #5a9e42; }
 .theme-green .bot-divider {
   background: linear-gradient(180deg, transparent, rgba(90, 158, 66, 0.35), transparent);
@@ -4657,18 +4642,18 @@ onBeforeUnmount(() => {
   -webkit-backdrop-filter: blur(22px) saturate(1.35);
   box-shadow: 0 10px 28px rgba(92, 64, 35, 0.12), 0 1px 0 rgba(255,248,230,0.55) inset;
 }
-.theme-parchment .bot-han { color: #3d2a00; }
+.theme-parchment .bot-label { color: #3d2a00; }
 .theme-parchment .bot-btn:hover {
   background: rgba(139, 105, 20, 0.1);
   border-color: rgba(139, 105, 20, 0.28);
 }
-.theme-parchment .bot-btn:hover .bot-han { color: #2a1a00; }
+.theme-parchment .bot-btn:hover .bot-label { color: #2a1a00; }
 .theme-parchment .bot-btn.active {
   background: rgba(250, 240, 215, 0.95);
   border-color: rgba(139, 105, 20, 0.4);
   box-shadow: 0 1px 0 rgba(255,248,230,0.65) inset, 0 2px 8px rgba(139, 105, 20, 0.12);
 }
-.theme-parchment .bot-btn.active .bot-han { color: #8b6914; }
+.theme-parchment .bot-btn.active .bot-label { color: #8b6914; }
 .theme-parchment .bot-btn.active::after { background: #8b6914; }
 .theme-parchment .bot-divider {
   background: linear-gradient(180deg, transparent, rgba(139, 105, 20, 0.35), transparent);
