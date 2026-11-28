@@ -44,3 +44,6 @@ test.mp3
 debug.log
 server.log
 nul
+
+# 本地 TTS 音色试听演示素材（不进仓库）
+local-tts-demo-samples/
