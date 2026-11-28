@@ -180,9 +180,14 @@ export class StorageService {
       const files = await opfs.listDirectory(['books'])
       const books: BookRecord[] = []
       for (const file of files.filter(f => f.endsWith('.json') && !f.endsWith('_parsed.json'))) {
-        // 书架列表只需要元数据 + 封面，绝不能把每本的原始文件读进内存
-        const book = await this.getBookMeta(file.replace('.json', ''))
-        if (book) books.push(book)
+        // 书架列表只需要元数据 + 封面，绝不能把每本的原始文件读进内存；
+        // 单本读取失败（如元数据损坏）只跳过该书，不影响整个书架
+        try {
+          const book = await this.getBookMeta(file.replace('.json', ''))
+          if (book) books.push(book)
+        } catch (e) {
+          console.warn(`[StorageService] 跳过无法读取的书籍: ${file}`, e)
+        }
       }
       return books.sort((a, b) => b.updatedAt - a.updatedAt)
     }

@@ -61,7 +61,15 @@ export class OPFSStorage {
       const file = await dir.getFileHandle(filename, { create: false })
       const fileContent = await file.getFile()
       const text = await fileContent.text()
-      return JSON.parse(text) as T
+      try {
+        return JSON.parse(text) as T
+      } catch (parseError) {
+        // 容忍损坏的 JSON（如断电/死机时写了一半的文件）：
+        // 当作文件不存在处理，跳过而不是炸掉整条调用链
+        const filePath = [...path, filename].join('/')
+        console.warn(`[OPFS] 检测到损坏的 JSON 文件，已跳过: ${filePath}`, (parseError as Error).message)
+        return null
+      }
     } catch (error) {
       if ((error as any).name === 'NotFoundError') return null
       throw error
