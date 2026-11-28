@@ -1542,6 +1542,34 @@ async function downloadLocalModel(model: 'melo' | 'kokoro') {
   }
 }
 
+// 系统语音友好名：提取人名并映射中文（如 "Microsoft Huihui - Chinese (Simplified, PRC)" → 慧慧）
+const SYSTEM_VOICE_NAME_MAP: Record<string, { cn: string; gender: string }> = {
+  Huihui: { cn: '慧慧', gender: '女' },
+  Kangkang: { cn: '康康', gender: '男' },
+  Yaoyao: { cn: '瑶瑶', gender: '女' },
+  Xiaoxiao: { cn: '晓晓', gender: '女' },
+  Xiaoyi: { cn: '晓依', gender: '女' },
+  Yunxi: { cn: '云希', gender: '男' },
+  Yunjian: { cn: '云健', gender: '男' },
+  Yunyang: { cn: '云扬', gender: '男' },
+  Yunxia: { cn: '云夏', gender: '男' },
+  Zira: { cn: 'Zira', gender: '女' },
+  David: { cn: 'David', gender: '男' },
+}
+function friendlyVoiceName(rawName: string): { name: string; gender: string } {
+  // 去掉厂商前缀和地区后缀，提取核心人名
+  const core = rawName
+    .replace(/^Microsoft\s*/i, '')
+    .replace(/^Google\s*/i, '')
+    .replace(/\s*-\s*(Chinese|English).*$/i, '')
+    .replace(/\s*\(.*\)\s*$/, '')
+    .replace(/\s*(Online|Natural|Desktop).*$/i, '')
+    .trim()
+  const known = SYSTEM_VOICE_NAME_MAP[core]
+  if (known) return { name: known.cn, gender: known.gender }
+  return { name: core || rawName, gender: '' }
+}
+
 async function loadAllVoices() {
   // 第 3 层（系统语音）在所有平台都加载，作为兜底分组展示
   const speechVoices: Array<{ id: string; name: string; gender: string; style: string; group: string }> = []
@@ -1554,8 +1582,20 @@ async function loadAllVoices() {
       setTimeout(() => resolve(window.speechSynthesis.getVoices() || []), 2000)
     })
     const zh = all.filter(v => v.lang.startsWith('zh'))
-    for (const v of (zh.length > 0 ? zh : all).slice(0, 6)) {
-      speechVoices.push({ id: 'speech:' + v.name, name: v.name.replace(/^Google\s*/i, '').replace(/^Microsoft\s*/i, ''), gender: '', style: '系统', group: 'speech' })
+    const list = zh.length > 0 ? zh : all
+    const seen = new Set<string>()
+    for (const v of list) {
+      // 按 voice.name 去重（Windows 会把同一音色在 OneCore/SAPI 各列一次）
+      if (seen.has(v.name)) continue
+      seen.add(v.name)
+      const friendly = friendlyVoiceName(v.name)
+      speechVoices.push({
+        id: 'speech:' + v.name,
+        name: friendly.name,
+        gender: friendly.gender,
+        style: '系统',
+        group: 'speech',
+      })
     }
   } catch {}
 
@@ -1847,7 +1887,7 @@ function stopSpeechSynthesis() {
 }
 
 
-async function playSpeechSentence(index: number) {
+async function playSpeechSentence(index: number, useDefaultVoice = false) {
   const gen = ttsGeneration
   if (gen !== ttsGeneration) return
   if (index >= sentences.value.length) { tryNextChapter(); return }
@@ -1862,16 +1902,16 @@ async function playSpeechSentence(index: number) {
   utterance.lang = 'zh-CN'
   utterance.rate = speechRate.value
 
-  // 选择语音
+  // 选择语音；useDefaultVoice=true 时跳过指定音色（幽灵音色降级：换浏览器默认引擎）
   const voiceId = selectedVoiceName.value
-  if (voiceId && voiceId.startsWith('speech:')) {
+  if (!useDefaultVoice && voiceId && voiceId.startsWith('speech:')) {
     const voiceName = voiceId.replace('speech:', '')
     if (voiceName !== 'default') {
       const voices = window.speechSynthesis.getVoices()
       const matched = voices.find(v => v.name === voiceName)
       if (matched) utterance.voice = matched
     }
-  } else {
+  } else if (!useDefaultVoice) {
     // 自动选择中文语音
     const voices = window.speechSynthesis.getVoices()
     const zhVoice = voices.find(v => v.lang.startsWith('zh'))
@@ -1909,7 +1949,8 @@ function handleSpeechError(index: number) {
   if (tries <= TTS_RETRY_BEFORE_SKIP) {
     const delay = Math.min(500 * Math.pow(2, tries - 1), 2000)
     showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
-    setTimeout(() => { isSpeechError.value = false; playSpeechSentence(index) }, delay)
+    // 第 2 次重试改用浏览器默认语音（Windows 部分系统音色是"幽灵音色"，选了也发不出声）
+    setTimeout(() => { isSpeechError.value = false; playSpeechSentence(index, tries >= 2) }, delay)
   } else {
     retryMap.delete(index)
     showTtsToast(`第${index + 1}句朗读失败，已跳过`, 2500)
