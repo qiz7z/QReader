@@ -395,7 +395,9 @@
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                       整章预载
                     </button>
-                    <span class="ra-preload-hint">提前合成全章音频，朗读全程无等待</span>
+                    <span v-if="nextPreloading" class="ra-preload-hint">自动预载下一章 {{ nextPreloading.done }}/{{ nextPreloading.total }}…</span>
+                    <span v-else-if="nextChapterReady" class="ra-preload-hint ra-preload-ready">下一章已预载 ✓ 章间无缝</span>
+                    <span v-else class="ra-preload-hint">提前合成全章音频，朗读全程无等待</span>
                   </template>
                 </div>
               </div>
@@ -1114,11 +1116,9 @@ const fonts = [
 const themeClass = computed(() => `theme-${readerStore.theme}`)
 const currentContent = computed(() => (book.value?.content?.[currentChapter.value]?.content || ''))
 
-// 将内容按段落分割
-const sentences = computed(() => {
-  const content = currentContent.value
+// 将内容按段落分割（当前章 sentences 与"下一章预载"共用的切分逻辑）
+function extractParagraphs(content: string): string[] {
   if (!content) return []
-
   // 按块级 HTML 标签（<p><div><h1-6><blockquote> 等）分割
   // 保留完整标签结构，不再按标点拆分（避免破坏 HTML 标签内的代码）
   // 这能让 EPUB 中的内部链接 <a>、图片等元素被完整保留
@@ -1127,10 +1127,11 @@ const sentences = computed(() => {
   if (matches && matches.length > 0) {
     return matches
   }
-
   // 如果没有块级标签，按 <br> 或换行分割
   return content.split(/\n\s*\n|<br\s*\/?>/gi).filter(s => s.trim().length > 0)
-})
+}
+
+const sentences = computed(() => extractParagraphs(currentContent.value))
 
 const sentenceRefs = ref<HTMLElement[]>([])
 function setSentenceRef(el: HTMLElement | Element | null, idx: number) {
@@ -1706,12 +1707,17 @@ function getRateStr(): string {
 // ---- TTS 合成（通过本地代理服务器，服务端内部 Edge→本地降级） ----
 // 带独立的超时控制，超时即视为失败，避免干等
 let lastEngineNotified = '' // 记录上次提示过的引擎，避免每句都弹 toast
-async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FETCH_TIMEOUT): Promise<Blob> {
+async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FETCH_TIMEOUT, externalSignal?: AbortSignal): Promise<Blob> {
   const timeoutCtrl = new AbortController()
-  const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
-  // 任一信号触发都终止请求：全局 ttsAbort（停止朗读）或本句超时
-  const onGlobalAbort = () => timeoutCtrl.abort()
-  ttsAbort?.signal.addEventListener('abort', onGlobalAbort)
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; timeoutCtrl.abort() }, timeoutMs)
+  // 任一信号触发都终止请求。外部信号（下一章预载通道）提供时只用它——
+  // 跨章切换的 ttsAbort.abort() 不能误杀需要跨章存活的预载请求
+  const signals: AbortSignal[] = []
+  if (externalSignal) signals.push(externalSignal)
+  else if (ttsAbort?.signal) signals.push(ttsAbort.signal)
+  const onAbort = () => timeoutCtrl.abort()
+  signals.forEach(s => s.addEventListener('abort', onAbort))
   try {
     const resp = await fetch(TTS_PROXY_URL, {
       method: 'POST',
@@ -1740,17 +1746,17 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
     const ct = resp.headers.get('Content-Type') || 'audio/mpeg'
     return new Blob([ab], { type: ct })
   } catch (err: any) {
-    // 区分"超时"和"被全局 abort（停止朗读）"
-    if (ttsAbort?.signal.aborted) {
+    // 区分"超时"和"被 abort（停止朗读 / 外部通道取消）"
+    if (!timedOut && signals.some(s => s.aborted)) {
       const e = new Error('aborted')
       e.name = 'AbortError'
       throw e
     }
-    if (timeoutCtrl.signal.aborted) throw new Error('TTS 合成超时')
+    if (timedOut) throw new Error('TTS 合成超时')
     throw err
   } finally {
     clearTimeout(timer)
-    ttsAbort?.signal.removeEventListener('abort', onGlobalAbort)
+    signals.forEach(s => s.removeEventListener('abort', onAbort))
   }
 }
 
@@ -1858,6 +1864,92 @@ async function preloadChapter() {
   if (ttsState === 'idle') {
     startReadAloud(start, true, true)
   }
+  // 当前章已全部缓存 → 趁播放空闲自动预载下一章，章间切换零等待
+  maybePreloadNextChapter()
+}
+
+// ---- 自动预载下一章 ----
+// 独立的章缓存 + 独立的中止通道：跨章切换（stopReadAloud + ttsAbort.abort）不会误杀它；
+// 仅在换音色/换语速/手动跳章/组件卸载时作废。
+const nextChapterCache = ref<{ chapter: number; entries: Map<number, { blob: Blob; url: string }> } | null>(null)
+const nextPreloading = ref<{ total: number; done: number } | null>(null)
+let nextPreloadGeneration = 0
+let nextPreloadAbort: AbortController | null = null
+
+function cancelNextPreload() {
+  nextPreloadGeneration++
+  nextPreloadAbort?.abort()
+  nextPreloadAbort = null
+  nextPreloading.value = null
+  if (nextChapterCache.value) {
+    for (const e of nextChapterCache.value.entries.values()) URL.revokeObjectURL(e.url)
+    nextChapterCache.value = null
+  }
+}
+
+const nextChapterReady = computed(() => nextChapterCache.value?.chapter === currentChapter.value + 1)
+
+// 章节切换时提升：若预载的正是新当前章，把缓存整体并入 audioCache（零合成等待开播）
+function promoteNextChapterCache() {
+  const nc = nextChapterCache.value
+  if (!nc || nc.chapter !== currentChapter.value) return
+  for (const [i, e] of nc.entries) if (!audioCache.has(i)) audioCache.set(i, e)
+  nextChapterCache.value = null
+}
+
+function maybePreloadNextChapter() {
+  if (isMobilePlatform.value) return
+  if (selectedVoiceName.value.startsWith('speech:')) return   // 系统语音无合成概念
+  if (preloading.value || nextPreloading.value) return        // 已有预载任务
+  if (nextChapterCache.value) return                          // 已预载过下一章
+  if (!book.value) return
+  const next = currentChapter.value + 1
+  if (next >= book.value.content.length) return               // 已是最后一章
+
+  // 触发条件：当前章全部段落已缓存，或播放逼近本章结尾
+  const total = sentences.value.length
+  const allCached = total > 0 && sentences.value.every((_, i) => audioCache.has(i))
+  const nearEnd = currentSentenceIndex.value >= total - 2
+  if (!allCached && !nearEnd) return
+
+  startNextChapterPreload(next)
+}
+
+async function startNextChapterPreload(chapter: number) {
+  const gen = ++nextPreloadGeneration
+  nextPreloadAbort = new AbortController()
+  const texts = extractParagraphs(book.value?.content?.[chapter]?.content || '')
+    .map(h => h.replace(/<[^>]*>/g, ' ').trim())
+    .filter(Boolean)
+  if (texts.length === 0) return
+
+  nextChapterCache.value = { chapter, entries: new Map() }
+  nextPreloading.value = { total: texts.length, done: 0 }
+
+  const isLocal = selectedVoiceName.value.startsWith('local:')
+  const voice = selectedVoiceName.value.replace('edge:', '')
+  const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
+
+  for (let i = 0; i < texts.length; i++) {
+    if (gen !== nextPreloadGeneration) return
+    try {
+      // 注意：不挂 ttsAbort——跨章切换的 abort 不能误杀；仅受自身通道控制
+      const blob = await synthesizeViaEdge(texts[i], voice, timeout, nextPreloadAbort.signal)
+      if (gen !== nextPreloadGeneration) return
+      nextChapterCache.value?.entries.set(i, { blob, url: URL.createObjectURL(blob) })
+      if (nextPreloading.value) nextPreloading.value.done++
+    } catch (err: any) {
+      if (gen !== nextPreloadGeneration) return
+      if (err.name === 'AbortError') return
+      console.warn(`[TTS] 下一章预载第${i + 1}段失败，保留已缓存部分:`, err.message)
+      break
+    }
+  }
+
+  if (gen !== nextPreloadGeneration) return
+  nextPreloading.value = null
+  const title = book.value?.content?.[chapter]?.title || `第 ${chapter + 1} 章`
+  showTtsToast(`下一章「${title}」已预载 ✓`, 3000)
 }
 
 async function playEdgeSentence(index: number) {
@@ -2050,6 +2142,8 @@ function handleSpeechError(index: number) {
 
 // ---- 统一推进 ----
 function advanceToNext(currentIdx: number) {
+  // 每推进一段检查一次：当前章全部缓存或逼近章尾时，后台自动预载下一章
+  maybePreloadNextChapter()
   if (currentIdx < sentences.value.length - 1) {
     const next = currentIdx + 1
     if (ttsEngine.value === 'edge') {
@@ -2074,8 +2168,9 @@ function tryNextChapter() {
     nextChapterTimer = window.setTimeout(() => {
       nextChapterTimer = null
       isAutoAdvancingChapter = false
-      stopReadAloud()
-      startReadAloud(0, true) // skipVoiceLoad
+      // keepNextCache=true：下一章预载缓存穿越跳章，由 startReadAloud 里的 promote 并入
+      stopReadAloud(false, true)
+      startReadAloud(0, true) // skipVoiceLoad；startReadAloud 内部会 promote
     }, 300)
   } else {
     stopReadAloud()
@@ -2083,7 +2178,7 @@ function tryNextChapter() {
 }
 
 // ---- 生命周期 ----
-function stopReadAloud(keepCache = false) {
+function stopReadAloud(keepCache = false, keepNextCache = false) {
   ttsGeneration++
   ttsAbort?.abort()
   ttsAbort = null
@@ -2091,6 +2186,7 @@ function stopReadAloud(keepCache = false) {
   if (!keepCache) clearAudioCache()
   retryMap.clear()
   cancelPreload()
+  if (!keepNextCache) cancelNextPreload()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
   isReadAloudPlaying.value = false
@@ -2099,7 +2195,9 @@ function stopReadAloud(keepCache = false) {
 }
 
 async function startReadAloud(startIndex: number, skipVoiceLoad = false, keepCache = false) {
-  stopReadAloud(keepCache)
+  // keepNextCache=true：跨章预载缓存需要存活，紧随其后的 promote 会并入新章
+  stopReadAloud(keepCache, true)
+  promoteNextChapterCache()
 
   if (!skipVoiceLoad) {
     await loadAllVoices()
@@ -2490,6 +2588,9 @@ onMounted(async () => {
 watch(currentChapter, async () => {
   currentSentenceIndex.value = 0
   sentenceRefs.value = []
+  // 非自动跳章的章节切换（手动点目录/上下章/书签）使下一章预载失效；
+  // 自动跳章场景的缓存由 startReadAloud 里的 promoteNextChapterCache 提升并入
+  if (!isAutoAdvancingChapter) cancelNextPreload()
 
   // 保存阅读进度
   if (bookId.value && book.value) {
@@ -3967,6 +4068,7 @@ onBeforeUnmount(() => {
 .ra-preload-text { font-size: 11px; color: #64748b; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ra-preload-cancel { border: none; background: transparent; color: #94a3b8; cursor: pointer; font-size: 11px; font-family: inherit; }
 .ra-preload-cancel:hover { color: #64748b; }
+.ra-preload-ready { color: #22c55e; font-weight: 500; }
 
 /* 音色胶囊按钮网格 */
 .ra-voice-grid {
@@ -4655,6 +4757,7 @@ onBeforeUnmount(() => {
 .theme-dark .ra-preload-btn { border-color: rgba(96,165,250,0.4); color: #60a5fa; background: rgba(96,165,250,0.06); }
 .theme-dark .ra-preload-bar { background: rgba(255,255,255,0.12); }
 .theme-dark .ra-preload-text { color: #8ea0bd; }
+.theme-dark .ra-preload-ready { color: #4ade80; }
 .theme-dark .ra-voice-chip {
   background: rgba(60, 100, 200, 0.04);
   border-color: rgba(60, 100, 200, 0.08);
