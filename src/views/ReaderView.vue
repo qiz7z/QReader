@@ -1194,7 +1194,14 @@ async function loadBook(id: string) {
 }
 
 // 监听路由参数变化，支持在书架中切换书籍
-watch(bookId, (newId) => { if (newId) loadBook(newId) })
+watch(bookId, (newId) => {
+  // 换书时清理上一本书的预载缓存（未播放时不会被 stopReadAloud 覆盖到）
+  if (newId) {
+    cancelPreload()
+    if (ttsState === 'idle') clearAudioCache()
+    loadBook(newId)
+  }
+})
 
 let resizing = false
 function startResize() {
