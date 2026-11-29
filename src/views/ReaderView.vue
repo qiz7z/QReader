@@ -363,11 +363,11 @@
                 <div class="ra-hero-top">
                   <div class="ra-status-pill">
                     <span class="ra-status-dot"></span>
-                    <span class="ra-status-text">{{ isSpeechError ? '出错' : isReadAloudPlaying ? '正在朗读' : isVoicesLoaded ? '准备就绪' : '加载中' }}</span>
+                    <span class="ra-status-text">{{ isSpeechError ? '出错' : isReadAloudPlaying ? '正在朗读' : chapterLoading ? '本章加载中' : isVoicesLoaded ? '准备就绪' : '加载中' }}</span>
                   </div>
                 </div>
                 <div class="ra-hero-play">
-                  <button class="ra-play-btn" @click="toggleReadAloud" :title="isReadAloudPlaying ? '暂停' : '开始朗读'" :disabled="voiceCache.length === 0">
+                  <button class="ra-play-btn" @click="toggleReadAloud" :title="isReadAloudPlaying ? '暂停' : '开始朗读（先加载本章音频）'" :disabled="voiceCache.length === 0 || !!chapterLoading">
                     <svg v-if="isReadAloudPlaying" viewBox="0 0 24 24" width="30" height="30" fill="currentColor">
                       <rect x="6" y="4" width="4" height="16" rx="1.2"></rect>
                       <rect x="14" y="4" width="4" height="16" rx="1.2"></rect>
@@ -380,24 +380,24 @@
                     <span></span><span></span><span></span><span></span><span></span>
                   </div>
                 </div>
-                <div class="ra-hero-hint">{{ isReadAloudPlaying ? '点击当前段落停止 · 点其他段落跳转' : '点击播放，开始聆听' }}</div>
-                <!-- 整章预载：提前合成全章音频，播放阶段零等待 -->
+                <div class="ra-hero-hint">{{ isReadAloudPlaying ? '点击当前段落停止 · 点其他段落跳转' : selectedVoiceName.startsWith('speech:') ? '点击播放，开始聆听' : '点击朗读：先加载本章音频，完成后自动开始' }}</div>
+                <!-- 本章加载进度 + 下一章预载状态 -->
                 <div class="ra-preload-row">
-                  <template v-if="preloading">
+                  <template v-if="chapterLoading">
                     <div class="ra-preload-progress">
-                      <div class="ra-preload-bar"><div class="ra-preload-fill" :style="{ width: Math.min(100, preloading.done / preloading.total * 100) + '%' }"></div></div>
-                      <span class="ra-preload-text">预载 {{ preloading.done }}/{{ preloading.total }}<template v-if="preloading.failed"> · 失败 {{ preloading.failed }}</template></span>
-                      <button class="ra-preload-cancel" @click="cancelPreload" title="取消预载">取消</button>
+                      <div class="ra-preload-bar"><div class="ra-preload-fill" :style="{ width: Math.min(100, chapterLoading.done / chapterLoading.total * 100) + '%' }"></div></div>
+                      <span class="ra-preload-text">本章加载 {{ chapterLoading.done }}/{{ chapterLoading.total }}<template v-if="chapterLoading.failed"> · 失败 {{ chapterLoading.failed }}</template></span>
+                      <button class="ra-preload-cancel" @click="cancelChapterLoad" title="取消加载">取消</button>
                     </div>
                   </template>
-                  <template v-else>
-                    <button class="ra-preload-btn" @click="preloadChapter" :disabled="selectedVoiceName.startsWith('speech:')" title="提前合成整章音频，朗读全程无等待">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                      整章预载
-                    </button>
-                    <span v-if="nextPreloading" class="ra-preload-hint">自动预载下一章 {{ nextPreloading.done }}/{{ nextPreloading.total }}…</span>
-                    <span v-else-if="nextChapterReady" class="ra-preload-hint ra-preload-ready">下一章已预载 ✓ 章间无缝</span>
-                    <span v-else class="ra-preload-hint">提前合成全章音频，朗读全程无等待</span>
+                  <template v-else-if="nextPreloading">
+                    <span class="ra-preload-hint">本章朗读中 · 下一章预载 {{ nextPreloading.done }}/{{ nextPreloading.total }}…</span>
+                  </template>
+                  <template v-else-if="nextChapterReady">
+                    <span class="ra-preload-hint ra-preload-ready">下一章已预载 ✓ 本章读完无缝衔接</span>
+                  </template>
+                  <template v-else-if="!selectedVoiceName.startsWith('speech:') && !isReadAloudPlaying">
+                    <span class="ra-preload-hint">本章加载完成后将自动预载下一章，章间无缝衔接</span>
                   </template>
                 </div>
               </div>
@@ -1198,7 +1198,8 @@ async function loadBook(id: string) {
 watch(bookId, (newId) => {
   // 换书时清理上一本书的预载缓存（未播放时不会被 stopReadAloud 覆盖到）
   if (newId) {
-    cancelPreload()
+    cancelChapterLoad()
+    cancelNextPreload()
     if (ttsState === 'idle') clearAudioCache()
     loadBook(newId)
   }
@@ -1447,13 +1448,9 @@ let proxyCheckTimer: number | null = null
 
 // ---- Edge TTS 缓冲池参数 ----
 const TTS_FETCH_TIMEOUT = 15000      // 单句合成 fetch 超时 15s（首次冷启动可能较慢）
-const TTS_PREFETCH_AHEAD = 3         // 向前预取的句数（滑动窗口大小）
 const TTS_RETRY_BEFORE_SKIP = 1      // 单句合成失败重试次数，仍失败则跳到下一句
-// 已合成音频缓存：index -> { blob, url }
-// 用滑动窗口预取多句，保证播放当前句时后面几句已就绪，避免卡顿
+// 已合成音频缓存：index -> { blob, url }（新模型：整章加载完成后再开始朗读）
 const audioCache = new Map<number, { blob: Blob; url: string }>()
-// 正在合成中的句子 index（避免对同一句重复发起请求）
-const pendingSet = new Set<number>()
 
 // Edge 增强音色（仅代理可用时展示）
 const EDGE_VOICES = [
@@ -1687,7 +1684,6 @@ function releaseCurrentAudio() {
 function clearAudioCache() {
   for (const item of audioCache.values()) URL.revokeObjectURL(item.url)
   audioCache.clear()
-  pendingSet.clear()
 }
 // 丢弃已离开播放窗口的旧缓存，控制内存占用
 function trimAudioCache(keepFrom: number) {
@@ -1760,113 +1756,54 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
   }
 }
 
-// 合成并写入缓存；若已在合成中则不重复发请求，复用进行中的 Promise
-async function prefetchEdge(index: number) {
-  if (ttsAbort?.signal.aborted) return
-  if (index >= sentences.value.length) return
-  const text = sentences.value[index].replace(/<[^>]*>/g, ' ').trim()
-  if (!text) return
-  if (audioCache.has(index) || pendingSet.has(index)) return
+// ---- 本章音频加载（新模型）：朗读前先合成整章入缓存，完成后自动开始播放 ----
+// 旧的"边播边逐段预取"流式模式已移除；失败段落播放时现场重试
+const chapterLoading = ref<{ total: number; done: number; failed: number; chapter: number } | null>(null)
+let chapterLoadGeneration = 0
+let chapterLoadAbort: AbortController | null = null
 
-  pendingSet.add(index)
-  const gen = ttsGeneration
-  try {
-    const voice = selectedVoiceName.value.replace('edge:', '')
-    const blob = await synthesizeViaEdge(text, voice)
-    // 期间若已停止或切换，丢弃结果
-    if (gen !== ttsGeneration || ttsAbort?.signal.aborted) return
-    if (blob && !audioCache.has(index)) {
-      audioCache.set(index, { blob, url: URL.createObjectURL(blob) })
-    }
-  } catch (err: any) {
-    if (err.name !== 'AbortError') console.warn(`[Edge] 预取第${index}句失败:`, err.message)
-  } finally {
-    pendingSet.delete(index)
-  }
+function cancelChapterLoad() {
+  chapterLoadGeneration++
+  chapterLoadAbort?.abort()
+  chapterLoadAbort = null
+  chapterLoading.value = null
 }
 
-// 维护滑动窗口：保证 [currentIndex, currentIndex + TTS_PREFETCH_AHEAD] 内的句子都在预取
-function ensurePrefetchWindow(currentIndex: number) {
-  if (ttsAbort?.signal.aborted) return
-  // 本地离线引擎是 CPU 串行合成（服务端排队），预取过深会超过前端超时且拖慢首句，
-  // 窗口降为 1：播放当前句期间刚好合成完下一句（MeloTTS ~0.7x 实时比）
-  const ahead = selectedVoiceName.value.startsWith('local:') ? 1 : TTS_PREFETCH_AHEAD
-  for (let i = currentIndex; i <= currentIndex + ahead; i++) {
-    if (i < sentences.value.length && !audioCache.has(i) && !pendingSet.has(i)) {
-      prefetchEdge(i)
+/** 从 startIndex 起顺序合成整章音频入缓存；返回 false 表示被取消 */
+async function loadChapterAudio(startIndex: number): Promise<boolean> {
+  const gen = ++chapterLoadGeneration
+  chapterLoadAbort = new AbortController()
+  const total = sentences.value.length
+  chapterLoading.value = { total, done: 0, failed: 0, chapter: currentChapter.value }
+
+  const isLocal = selectedVoiceName.value.startsWith('local:')
+  const voice = selectedVoiceName.value.replace('edge:', '')
+  // 本地引擎逐段串行（服务端 FIFO），请求超时放宽避免排队误杀；Edge 保持标准超时
+  const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
+
+  for (let i = startIndex; i < total; i++) {
+    if (gen !== chapterLoadGeneration || chapterLoadAbort.signal.aborted) { chapterLoading.value = null; return false }
+    if (audioCache.has(i)) { if (chapterLoading.value) chapterLoading.value.done++; continue }
+    const text = sentences.value[i].replace(/<[^>]*>/g, ' ').trim()
+    if (!text) { if (chapterLoading.value) chapterLoading.value.done++; continue }
+    try {
+      const blob = await synthesizeViaEdge(text, voice, timeout, chapterLoadAbort.signal)
+      if (gen !== chapterLoadGeneration) return false
+      audioCache.set(i, { blob, url: URL.createObjectURL(blob) })
+      if (chapterLoading.value) chapterLoading.value.done++
+    } catch (err: any) {
+      if (gen !== chapterLoadGeneration || err.name === 'AbortError') { chapterLoading.value = null; return false }
+      if (chapterLoading.value) chapterLoading.value.failed++
+      console.warn(`[TTS] 本章加载第${i + 1}段失败（播放到该段时现场重试）:`, err.message)
     }
   }
+  if (gen !== chapterLoadGeneration) return false
+  chapterLoading.value = null
+  return true
 }
 
 // 单句重试计数（per-index），用于"重试1次后跳过"
 const retryMap = new Map<number, number>()
-
-// ---- 整章预载：提前合成全章音频入缓存，播放阶段全程命中缓存零等待 ----
-const preloading = ref<{ total: number; done: number; failed: number } | null>(null)
-let preloadGeneration = 0
-
-function cancelPreload() {
-  preloadGeneration++
-  preloading.value = null
-}
-
-async function preloadChapter() {
-  if (preloading.value) return
-  if (selectedVoiceName.value.startsWith('speech:')) {
-    showTtsToast('系统语音无法预载', 2000)
-    return
-  }
-  const gen = ++preloadGeneration
-  const total = sentences.value.length
-  if (total === 0) return
-  preloading.value = { total, done: 0, failed: 0 }
-
-  // 本地引擎逐段串行（服务端 FIFO），请求超时放宽避免排队误杀；Edge 保持标准超时
-  const isLocal = selectedVoiceName.value.startsWith('local:')
-  const voice = selectedVoiceName.value.replace('edge:', '')
-  const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
-  // 从当前朗读位置开始向后预载，避免浪费算力在已跳过的段落上
-  const start = Math.max(0, Math.min(currentSentenceIndex.value, total - 1))
-
-  for (let i = start; i < total; i++) {
-    if (gen !== preloadGeneration || ttsAbort?.signal.aborted) { preloading.value = null; return }
-    if (audioCache.has(i)) { if (preloading.value) preloading.value.done++; continue }
-    // 该段正在被播放预取占用：等它落地（上限 ~15s），成功则计入
-    if (pendingSet.has(i)) {
-      let waited = 0
-      while (pendingSet.has(i) && gen === preloadGeneration && waited < 15000) {
-        await new Promise(r => setTimeout(r, 200))
-        waited += 200
-      }
-      if (gen !== preloadGeneration) { preloading.value = null; return }
-      if (audioCache.has(i)) { if (preloading.value) preloading.value.done++; continue }
-    }
-    const text = sentences.value[i].replace(/<[^>]*>/g, ' ').trim()
-    if (!text) { if (preloading.value) preloading.value.done++; continue }
-    try {
-      const blob = await synthesizeViaEdge(text, voice, timeout)
-      if (gen !== preloadGeneration) return
-      audioCache.set(i, { blob, url: URL.createObjectURL(blob) })
-      if (preloading.value) preloading.value.done++
-    } catch (err: any) {
-      if (gen !== preloadGeneration) return
-      if (err.name === 'AbortError') { preloading.value = null; return }
-      if (preloading.value) preloading.value.failed++
-      console.warn(`[TTS] 预载第${i + 1}段失败:`, err.message)
-    }
-  }
-
-  if (gen !== preloadGeneration) return
-  const failed = preloading.value?.failed || 0
-  preloading.value = null
-  showTtsToast(failed > 0 ? `整章预载完成（${failed} 段失败，播放时将自动跳过）` : '整章预载完成，播放全程无停顿', 3000)
-  // 未在播放则自动开始（保留刚建好的缓存，不清空）
-  if (ttsState === 'idle') {
-    startReadAloud(start, true, true)
-  }
-  // 当前章已全部缓存 → 趁播放空闲自动预载下一章，章间切换零等待
-  maybePreloadNextChapter()
-}
 
 // ---- 自动预载下一章 ----
 // 独立的章缓存 + 独立的中止通道：跨章切换（stopReadAloud + ttsAbort.abort）不会误杀它；
@@ -1897,21 +1834,15 @@ function promoteNextChapterCache() {
   nextChapterCache.value = null
 }
 
+// 本章一开始朗读就预载下一章（新模型唯一触发点，无需等待本章临近结尾）
 function maybePreloadNextChapter() {
   if (isMobilePlatform.value) return
   if (selectedVoiceName.value.startsWith('speech:')) return   // 系统语音无合成概念
-  if (preloading.value || nextPreloading.value) return        // 已有预载任务
+  if (chapterLoading.value || nextPreloading.value) return    // 已有加载/预载任务
   if (nextChapterCache.value) return                          // 已预载过下一章
   if (!book.value) return
   const next = currentChapter.value + 1
   if (next >= book.value.content.length) return               // 已是最后一章
-
-  // 触发条件：当前章全部段落已缓存，或播放逼近本章结尾
-  const total = sentences.value.length
-  const allCached = total > 0 && sentences.value.every((_, i) => audioCache.has(i))
-  const nearEnd = currentSentenceIndex.value >= total - 2
-  if (!allCached && !nearEnd) return
-
   startNextChapterPreload(next)
 }
 
@@ -1923,7 +1854,10 @@ async function startNextChapterPreload(chapter: number) {
     .filter(Boolean)
   if (texts.length === 0) return
 
-  nextChapterCache.value = { chapter, entries: new Map() }
+  // 本地 Map 引用：若跳章提升提前消费了容器，在飞请求的结果仍会写入
+  // 同一个 Map 对象（提升后即 audioCache 的Backing Store），不会丢失
+  const entries = new Map<number, { blob: Blob; url: string }>()
+  nextChapterCache.value = { chapter, entries }
   nextPreloading.value = { total: texts.length, done: 0 }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
@@ -1936,7 +1870,7 @@ async function startNextChapterPreload(chapter: number) {
       // 注意：不挂 ttsAbort——跨章切换的 abort 不能误杀；仅受自身通道控制
       const blob = await synthesizeViaEdge(texts[i], voice, timeout, nextPreloadAbort.signal)
       if (gen !== nextPreloadGeneration) return
-      nextChapterCache.value?.entries.set(i, { blob, url: URL.createObjectURL(blob) })
+      entries.set(i, { blob, url: URL.createObjectURL(blob) })
       if (nextPreloading.value) nextPreloading.value.done++
     } catch (err: any) {
       if (gen !== nextPreloadGeneration) return
@@ -1989,8 +1923,7 @@ async function playEdgeSentence(index: number) {
     return
   }
 
-  // 播放当前句的同时，提前预取窗口内后续句子
-  ensurePrefetchWindow(index + 1)
+  // 播放当前句；整章已在朗读前加载完毕，此处仅做已播段落的内存回收
   trimAudioCache(index)
 
   const audio = new Audio(url)
@@ -2142,12 +2075,10 @@ function handleSpeechError(index: number) {
 
 // ---- 统一推进 ----
 function advanceToNext(currentIdx: number) {
-  // 每推进一段检查一次：当前章全部缓存或逼近章尾时，后台自动预载下一章
-  maybePreloadNextChapter()
   if (currentIdx < sentences.value.length - 1) {
     const next = currentIdx + 1
     if (ttsEngine.value === 'edge') {
-      // 播放下一句；滑动窗口预取已在 playEdgeSentence 内部维护
+      // 整章已在朗读前加载完毕，直接顺序播放缓存
       playEdgeSentence(next)
     } else {
       playSpeechSentence(next)
@@ -2169,7 +2100,7 @@ function tryNextChapter() {
       nextChapterTimer = null
       isAutoAdvancingChapter = false
       // keepNextCache=true：下一章预载缓存穿越跳章，由 startReadAloud 里的 promote 并入
-      stopReadAloud(false, true)
+      stopReadAloud(true)
       startReadAloud(0, true) // skipVoiceLoad；startReadAloud 内部会 promote
     }, 300)
   } else {
@@ -2178,14 +2109,14 @@ function tryNextChapter() {
 }
 
 // ---- 生命周期 ----
-function stopReadAloud(keepCache = false, keepNextCache = false) {
+function stopReadAloud(keepNextCache = false) {
   ttsGeneration++
   ttsAbort?.abort()
   ttsAbort = null
   releaseCurrentAudio()
-  if (!keepCache) clearAudioCache()
+  clearAudioCache()
   retryMap.clear()
-  cancelPreload()
+  cancelChapterLoad()
   if (!keepNextCache) cancelNextPreload()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
@@ -2194,9 +2125,9 @@ function stopReadAloud(keepCache = false, keepNextCache = false) {
   ttsState = 'idle'
 }
 
-async function startReadAloud(startIndex: number, skipVoiceLoad = false, keepCache = false) {
-  // keepNextCache=true：跨章预载缓存需要存活，紧随其后的 promote 会并入新章
-  stopReadAloud(keepCache, true)
+async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
+  // keepNextCache=true：下一章预载缓存需要存活，紧随其后的 promote 会并入新章
+  stopReadAloud(true)
   promoteNextChapterCache()
 
   if (!skipVoiceLoad) {
@@ -2207,25 +2138,27 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false, keepCac
     }
   }
 
-  if (ttsEngine.value === 'edge') {
-    // 代理不可用时提示用户，但仍尝试播放（可能是代理刚启动，延迟检测）
-    if (!isProxyAvailable.value) {
-      showTtsToast('TTS 代理未连接，朗读可能异常', 3000)
-    }
-    ttsAbort = new AbortController()
-    startProxyHealthCheck()
-    // 本地离线引擎：首句合成需 3-5 秒（CPU 排队串行），提前告知避免误解为无响应
-    if (selectedVoiceName.value.startsWith('local:')) {
-      showTtsToast('本地离线语音，首句合成中约需数秒…', 3000)
-    } else {
-      showTtsToast('开始朗读', 1500)
-    }
-    // 播放第一句的同时启动滑动窗口预取后续几句
-    playEdgeSentence(startIndex)
-  } else {
+  // 系统语音（移动端/用户直选）：无合成概念，直接播放
+  if (ttsEngine.value === 'speech') {
     showTtsToast('开始朗读', 1500)
     playSpeechSentence(startIndex)
+    return
   }
+
+  // 在线/本地引擎：先加载本章音频（有下一章预载缓存则直接提升命中），完成后自动开始
+  const total = sentences.value.length
+  const fullyCached = total > 0 && sentences.value.every((_, i) => audioCache.has(i))
+  if (!fullyCached) {
+    const ok = await loadChapterAudio(startIndex)
+    if (!ok) return // 用户取消或已切换
+  }
+
+  ttsAbort = new AbortController()
+  startProxyHealthCheck()
+  showTtsToast('开始朗读', 1500)
+  playEdgeSentence(startIndex)
+  // 本章一开始朗读，立刻预载下一章（面板可见进度）
+  maybePreloadNextChapter()
 }
 
 function pauseReadAloud() {
