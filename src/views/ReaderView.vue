@@ -711,6 +711,14 @@ const goToLibrary = () => {
 
 const bookId = computed(() => route.params.id as string)
 
+// 按需消毒标记：已消毒的章节 id（换书时重置）
+const sanitizedChapterIds = ref<Set<string>>(new Set())
+function sanitizeChapterIfNeeded(ch: { id: string; content: string }) {
+  if (sanitizedChapterIds.value.has(ch.id)) return
+  ch.content = sanitizeBookHtml(ch.content)
+  sanitizedChapterIds.value.add(ch.id)
+}
+
 const book = ref<ParsedBook | null>(null)
 const rawFile = ref<ArrayBuffer | null>(null)
 const bookFormat = ref('')
@@ -1168,9 +1176,14 @@ async function loadBook(id: string) {
   if (rec) { bookFormat.value = rec.format; rawFile.value = rec.rawFile }
   const loaded = await StorageService.getParsedBook(id)
   if (loaded) {
-    // 防御性消毒：覆盖消毒上线前解析存储的旧书（DOMPurify 幂等，对新书无副作用）
-    for (const ch of loaded.content) {
-      ch.content = sanitizeBookHtml(ch.content)
+    // 防御性消毒：旧书（消毒上线前导入）可能存有未消毒内容。
+    // 大书（数千章）全量消毒会让每次打开都卡顿数秒 → 改为按需：
+    // 只消毒即将渲染的当前章，其余章节在章节切换时逐章补消毒
+    sanitizedChapterIds.value = new Set()
+    const firstCh = loaded.content[0]
+    if (firstCh) {
+      firstCh.content = sanitizeBookHtml(firstCh.content)
+      sanitizedChapterIds.value.add(firstCh.id)
     }
     book.value = loaded
   }
@@ -2557,6 +2570,10 @@ onMounted(async () => {
 watch(currentChapter, async () => {
   currentSentenceIndex.value = 0
   sentenceRefs.value = []
+  // 按需消毒：切换到的章节若未消毒（旧书），先消毒再渲染
+  if (book.value?.content?.[currentChapter.value]) {
+    sanitizeChapterIfNeeded(book.value.content[currentChapter.value])
+  }
   // 非自动跳章的章节切换（手动点目录/上下章/书签）使下一章预载失效；
   // 自动跳章场景的缓存由 startReadAloud 里的 promoteNextChapterCache 提升并入
   if (!isAutoAdvancingChapter) cancelNextPreload()
