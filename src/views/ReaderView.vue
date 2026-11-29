@@ -381,6 +381,23 @@
                   </div>
                 </div>
                 <div class="ra-hero-hint">{{ isReadAloudPlaying ? '点击当前段落停止 · 点其他段落跳转' : '点击播放，开始聆听' }}</div>
+                <!-- 整章预载：提前合成全章音频，播放阶段零等待 -->
+                <div class="ra-preload-row">
+                  <template v-if="preloading">
+                    <div class="ra-preload-progress">
+                      <div class="ra-preload-bar"><div class="ra-preload-fill" :style="{ width: Math.min(100, preloading.done / preloading.total * 100) + '%' }"></div></div>
+                      <span class="ra-preload-text">预载 {{ preloading.done }}/{{ preloading.total }}<template v-if="preloading.failed"> · 失败 {{ preloading.failed }}</template></span>
+                      <button class="ra-preload-cancel" @click="cancelPreload" title="取消预载">取消</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <button class="ra-preload-btn" @click="preloadChapter" :disabled="selectedVoiceName.startsWith('speech:')" title="提前合成整章音频，朗读全程无等待">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                      整章预载
+                    </button>
+                    <span class="ra-preload-hint">提前合成全章音频，朗读全程无等待</span>
+                  </template>
+                </div>
               </div>
 
               <!-- 音色选择卡：按引擎分组 -->
@@ -1682,9 +1699,9 @@ function getRateStr(): string {
 // ---- TTS 合成（通过本地代理服务器，服务端内部 Edge→本地降级） ----
 // 带独立的超时控制，超时即视为失败，避免干等
 let lastEngineNotified = '' // 记录上次提示过的引擎，避免每句都弹 toast
-async function synthesizeViaEdge(text: string, voice: string): Promise<Blob> {
+async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FETCH_TIMEOUT): Promise<Blob> {
   const timeoutCtrl = new AbortController()
-  const timer = setTimeout(() => timeoutCtrl.abort(), TTS_FETCH_TIMEOUT)
+  const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
   // 任一信号触发都终止请求：全局 ttsAbort（停止朗读）或本句超时
   const onGlobalAbort = () => timeoutCtrl.abort()
   ttsAbort?.signal.addEventListener('abort', onGlobalAbort)
@@ -1770,6 +1787,71 @@ function ensurePrefetchWindow(currentIndex: number) {
 
 // 单句重试计数（per-index），用于"重试1次后跳过"
 const retryMap = new Map<number, number>()
+
+// ---- 整章预载：提前合成全章音频入缓存，播放阶段全程命中缓存零等待 ----
+const preloading = ref<{ total: number; done: number; failed: number } | null>(null)
+let preloadGeneration = 0
+
+function cancelPreload() {
+  preloadGeneration++
+  preloading.value = null
+}
+
+async function preloadChapter() {
+  if (preloading.value) return
+  if (selectedVoiceName.value.startsWith('speech:')) {
+    showTtsToast('系统语音无法预载', 2000)
+    return
+  }
+  const gen = ++preloadGeneration
+  const total = sentences.value.length
+  if (total === 0) return
+  preloading.value = { total, done: 0, failed: 0 }
+
+  // 本地引擎逐段串行（服务端 FIFO），请求超时放宽避免排队误杀；Edge 保持标准超时
+  const isLocal = selectedVoiceName.value.startsWith('local:')
+  const voice = selectedVoiceName.value.replace('edge:', '')
+  const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
+  // 从当前朗读位置开始向后预载，避免浪费算力在已跳过的段落上
+  const start = Math.max(0, Math.min(currentSentenceIndex.value, total - 1))
+
+  for (let i = start; i < total; i++) {
+    if (gen !== preloadGeneration || ttsAbort?.signal.aborted) { preloading.value = null; return }
+    if (audioCache.has(i)) { if (preloading.value) preloading.value.done++; continue }
+    // 该段正在被播放预取占用：等它落地（上限 ~15s），成功则计入
+    if (pendingSet.has(i)) {
+      let waited = 0
+      while (pendingSet.has(i) && gen === preloadGeneration && waited < 15000) {
+        await new Promise(r => setTimeout(r, 200))
+        waited += 200
+      }
+      if (gen !== preloadGeneration) { preloading.value = null; return }
+      if (audioCache.has(i)) { if (preloading.value) preloading.value.done++; continue }
+    }
+    const text = sentences.value[i].replace(/<[^>]*>/g, ' ').trim()
+    if (!text) { if (preloading.value) preloading.value.done++; continue }
+    try {
+      const blob = await synthesizeViaEdge(text, voice, timeout)
+      if (gen !== preloadGeneration) return
+      audioCache.set(i, { blob, url: URL.createObjectURL(blob) })
+      if (preloading.value) preloading.value.done++
+    } catch (err: any) {
+      if (gen !== preloadGeneration) return
+      if (err.name === 'AbortError') { preloading.value = null; return }
+      if (preloading.value) preloading.value.failed++
+      console.warn(`[TTS] 预载第${i + 1}段失败:`, err.message)
+    }
+  }
+
+  if (gen !== preloadGeneration) return
+  const failed = preloading.value?.failed || 0
+  preloading.value = null
+  showTtsToast(failed > 0 ? `整章预载完成（${failed} 段失败，播放时将自动跳过）` : '整章预载完成，播放全程无停顿', 3000)
+  // 未在播放则自动开始（保留刚建好的缓存，不清空）
+  if (ttsState === 'idle') {
+    startReadAloud(start, true, true)
+  }
+}
 
 async function playEdgeSentence(index: number) {
   const gen = ttsGeneration
@@ -1994,13 +2076,14 @@ function tryNextChapter() {
 }
 
 // ---- 生命周期 ----
-function stopReadAloud() {
+function stopReadAloud(keepCache = false) {
   ttsGeneration++
   ttsAbort?.abort()
   ttsAbort = null
   releaseCurrentAudio()
-  clearAudioCache()
+  if (!keepCache) clearAudioCache()
   retryMap.clear()
+  cancelPreload()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
   isReadAloudPlaying.value = false
@@ -2008,8 +2091,8 @@ function stopReadAloud() {
   ttsState = 'idle'
 }
 
-async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
-  stopReadAloud()
+async function startReadAloud(startIndex: number, skipVoiceLoad = false, keepCache = false) {
+  stopReadAloud(keepCache)
 
   if (!skipVoiceLoad) {
     await loadAllVoices()
@@ -3859,6 +3942,25 @@ onBeforeUnmount(() => {
 
 .ra-hero-hint { text-align: center; margin-top: 8px; font-size: 11px; color: #94a3b8; letter-spacing: 0.02em; }
 
+/* 整章预载 */
+.ra-preload-row { display: flex; justify-content: center; align-items: center; margin-top: 8px; }
+.ra-preload-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 14px; border: 1.5px dashed #93c5fd; border-radius: 999px;
+  background: rgba(59,130,246,0.04); cursor: pointer;
+  font-size: 12px; font-weight: 500; color: #3b82f6; font-family: inherit;
+  transition: all 0.2s;
+}
+.ra-preload-btn:hover:not(:disabled) { background: rgba(59,130,246,0.1); border-color: #3b82f6; }
+.ra-preload-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ra-preload-hint { font-size: 10px; color: #94a3b8; }
+.ra-preload-progress { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 4px; }
+.ra-preload-bar { flex: 1; height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; }
+.ra-preload-fill { height: 100%; background: linear-gradient(90deg, #60a5fa, #3b82f6); border-radius: 3px; transition: width 0.3s; }
+.ra-preload-text { font-size: 11px; color: #64748b; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ra-preload-cancel { border: none; background: transparent; color: #94a3b8; cursor: pointer; font-size: 11px; font-family: inherit; }
+.ra-preload-cancel:hover { color: #64748b; }
+
 /* 音色胶囊按钮网格 */
 .ra-voice-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;
@@ -4543,6 +4645,9 @@ onBeforeUnmount(() => {
   background: rgba(59, 130, 246, 0.08);
 }
 .theme-dark .ra-hero-hint { color: #5e7294; }
+.theme-dark .ra-preload-btn { border-color: rgba(96,165,250,0.4); color: #60a5fa; background: rgba(96,165,250,0.06); }
+.theme-dark .ra-preload-bar { background: rgba(255,255,255,0.12); }
+.theme-dark .ra-preload-text { color: #8ea0bd; }
 .theme-dark .ra-voice-chip {
   background: rgba(60, 100, 200, 0.04);
   border-color: rgba(60, 100, 200, 0.08);
