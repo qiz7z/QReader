@@ -5,7 +5,9 @@
     <link rel="icon" type="image/png" href="/qreader-icon-transparent.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,700&display=swap" rel="stylesheet" />
+    <!-- 网络字体不得阻塞首屏：主窗口要等首帧绘制才显示，若在此同步等待外部样式表，
+         断网或请求挂起时会一直停在启动画面。media="print" 先低优先级下载，加载完再启用 -->
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>QReader - 电子书阅读器</title>
   </head>
