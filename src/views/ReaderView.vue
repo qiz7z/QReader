@@ -710,6 +710,7 @@ const goToLibrary = () => {
 }
 
 const bookId = computed(() => route.params.id as string)
+let bookLoadGeneration = 0
 
 // 按需消毒标记：已消毒的章节 id（换书时重置）
 const sanitizedChapterIds = ref<Set<string>>(new Set())
@@ -1010,6 +1011,7 @@ function pagePrev() {
     pageNum.value--
   } else if (currentChapter.value > 0) {
     // 跳到上一章的最后一页
+    cancelPendingChapterAdvance()
     currentChapter.value--
     // 章节渲染完成后重算分页，再定位到尾页；用 version 守卫防止中途被打断
     const v = ++recalcVersion
@@ -1026,6 +1028,7 @@ function pageNext() {
     pageNum.value++
   } else if (book.value && currentChapter.value < book.value.content.length - 1) {
     // 跳到下一章的第一页
+    cancelPendingChapterAdvance()
     currentChapter.value++
     pageNum.value = 1
     scrollToChapterStart()
@@ -1036,6 +1039,7 @@ function pageNext() {
 
 function prevChapter() {
   if (currentChapter.value > 0) {
+    cancelPendingChapterAdvance()
     currentChapter.value--
     pageNum.value = 1
     scrollToChapterStart()
@@ -1046,6 +1050,7 @@ function prevChapter() {
 
 function nextChapter() {
   if (book.value && currentChapter.value < book.value.content.length - 1) {
+    cancelPendingChapterAdvance()
     currentChapter.value++
     pageNum.value = 1
     scrollToChapterStart()
@@ -1168,13 +1173,16 @@ const contentStyle = computed(() => ({
   ...getFontWeightStyle(readerStore.fontWeight),
 }))
 
-async function loadBook(id: string) {
+async function loadBook(id: string, generation = ++bookLoadGeneration) {
+  const isCurrentLoad = () => generation === bookLoadGeneration
   book.value = null
   currentChapter.value = 0
 
   const rec = await StorageService.getBook(id)
+  if (!isCurrentLoad()) return
   if (rec) { bookFormat.value = rec.format; rawFile.value = rec.rawFile }
   const loaded = await StorageService.getParsedBook(id)
+  if (!isCurrentLoad()) return
   if (loaded) {
     // 防御性消毒：旧书（消毒上线前导入）可能存有未消毒内容。
     // 大书（数千章）全量消毒会让每次打开都卡顿数秒 → 改为按需：
@@ -1190,6 +1198,7 @@ async function loadBook(id: string) {
   
   // 加载上次阅读进度 - 从 chapterId 转换为 chapterIndex
   const progress = await StorageService.getProgress(id)
+  if (!isCurrentLoad()) return
   if (progress && progress.chapterId && book.value?.content) {
     const idx = book.value.content.findIndex(ch => ch.id === progress.chapterId)
     if (idx >= 0) {
@@ -1199,22 +1208,25 @@ async function loadBook(id: string) {
   
   // 加载 PDF 标注
   if (rec?.rawFile) {
-    currentFileId.value = getFileIdFromPdf(rec.rawFile)
-    pdfAnnotations.value = await loadAnnotationsAsync(currentFileId.value)
+    const fileId = getFileIdFromPdf(rec.rawFile)
+    const annotations = await loadAnnotationsAsync(fileId)
+    if (!isCurrentLoad()) return
+    currentFileId.value = fileId
+    pdfAnnotations.value = annotations
   }
   
   await loadHighlights()
+  if (!isCurrentLoad()) return
   await loadBookmarks()
 }
 
 // 监听路由参数变化，支持在书架中切换书籍
 watch(bookId, (newId) => {
-  // 换书时清理上一本书的预载缓存（未播放时不会被 stopReadAloud 覆盖到）
+  const generation = ++bookLoadGeneration
   if (newId) {
-    cancelChapterLoad()
-    cancelNextPreload()
-    if (ttsState === 'idle') clearAudioCache()
-    loadBook(newId)
+    // 换书时无条件停止旧书朗读，避免相同章节下标绕过章节 watcher
+    stopReadAloud()
+    loadBook(newId, generation)
   }
 })
 
@@ -1289,9 +1301,11 @@ function handleMainClick(e: Event) {
 // 划线笔记
 async function loadHighlights() {
   if (!bookId.value || !book.value) return
-  const allNotes = await StorageService.getNotes(bookId.value)
-  const chId = book.value.content?.[currentChapter.value]?.id
-  highlights.value = allNotes.filter(n => n.chapterId === chId)
+  const id = bookId.value
+  const chapterId = book.value.content?.[currentChapter.value]?.id
+  const allNotes = await StorageService.getNotes(id)
+  if (bookId.value !== id || book.value?.content?.[currentChapter.value]?.id !== chapterId) return
+  highlights.value = allNotes.filter(n => n.chapterId === chapterId)
 }
 
 function handleTextSelection() {
@@ -1355,7 +1369,9 @@ function getChapterTitle(chapterId: string) {
 // 书签
 async function loadBookmarks() {
   if (!bookId.value) return
-  bookmarks.value = await StorageService.getBookmarks(bookId.value)
+  const id = bookId.value
+  const loaded = await StorageService.getBookmarks(id)
+  if (bookId.value === id) bookmarks.value = loaded
 }
 
 async function addBookmark() {
@@ -1382,6 +1398,7 @@ async function deleteBookmark(id: string) {
 function goToBookmark(bm: BookmarkRecord) {
   const idx = book.value?.content?.findIndex(c => c.id === bm.chapterId) ?? -1
   if (idx >= 0) {
+    cancelPendingChapterAdvance()
     currentChapter.value = idx
     scrollToChapterStart()
   }
@@ -1677,6 +1694,7 @@ async function loadAllVoices() {
 // ---- Edge TTS 引擎 ----
 let ttsState: 'idle' | 'playing' | 'paused' = 'idle'
 let ttsGeneration = 0  // 每 start/stop 递增，用于打断幽灵链
+let pendingReadAloudGeneration: number | null = null
 
 // ---- Edge TTS 引擎 ----
 
@@ -1726,6 +1744,12 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
   if (externalSignal) signals.push(externalSignal)
   else if (ttsAbort?.signal) signals.push(ttsAbort.signal)
   const onAbort = () => timeoutCtrl.abort()
+  if (signals.some(s => s.aborted)) {
+    clearTimeout(timer)
+    const e = new Error('aborted')
+    e.name = 'AbortError'
+    throw e
+  }
   signals.forEach(s => s.addEventListener('abort', onAbort))
   try {
     const resp = await fetch(TTS_PROXY_URL, {
@@ -1787,9 +1811,10 @@ function cancelChapterLoad() {
  *  受物理核心限制，保持串行由服务端 FIFO 调度。 */
 async function loadChapterAudio(startIndex: number): Promise<boolean> {
   const gen = ++chapterLoadGeneration
+  const chapter = currentChapter.value
   chapterLoadAbort = new AbortController()
   const total = sentences.value.length
-  chapterLoading.value = { total, done: 0, failed: 0, chapter: currentChapter.value }
+  chapterLoading.value = { total, done: 0, failed: 0, chapter }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
   const voice = selectedVoiceName.value.replace('edge:', '')
@@ -1798,23 +1823,31 @@ async function loadChapterAudio(startIndex: number): Promise<boolean> {
   // 构建待合成任务（跳过已缓存与空段）
   const tasks: Array<{ index: number; text: string }> = []
   for (let i = startIndex; i < total; i++) {
-    if (audioCache.has(i)) { if (chapterLoading.value) chapterLoading.value.done++; continue }
+    if (audioCache.has(i)) { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++; continue }
     const text = sentences.value[i].replace(/<[^>]*>/g, ' ').trim()
-    if (!text) { if (chapterLoading.value) chapterLoading.value.done++; continue }
+    if (!text) { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++; continue }
     tasks.push({ index: i, text })
   }
 
-  const stillValid = () => gen === chapterLoadGeneration && !!chapterLoadAbort && !chapterLoadAbort.signal.aborted
+  const stillValid = () => gen === chapterLoadGeneration
+    && currentChapter.value === chapter
+    && !!chapterLoadAbort
+    && !chapterLoadAbort.signal.aborted
   const ok = await runSynthWorkers(tasks, {
     voice, timeoutMs: timeout, signal: chapterLoadAbort.signal,
     concurrency: isLocal ? 1 : 3,
     stillValid,
-    onDone: () => { if (chapterLoading.value) chapterLoading.value.done++ },
-    onFail: () => { if (chapterLoading.value) chapterLoading.value.failed++ },
-    onStore: (i, blob) => { if (!audioCache.has(i)) audioCache.set(i, { blob, url: URL.createObjectURL(blob) }) },
+    onDone: () => { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++ },
+    onFail: () => { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.failed++ },
+    onStore: (i, blob) => {
+      if (!audioCache.has(i) && stillValid()) audioCache.set(i, { blob, url: URL.createObjectURL(blob) })
+    },
   })
-  if (!ok || gen !== chapterLoadGeneration) { chapterLoading.value = null; return false }
-  chapterLoading.value = null
+  if (!ok || gen !== chapterLoadGeneration || currentChapter.value !== chapter) {
+    if (gen === chapterLoadGeneration && chapterLoading.value?.chapter === chapter) chapterLoading.value = null
+    return false
+  }
+  if (chapterLoading.value?.chapter === chapter) chapterLoading.value = null
   return true
 }
 
@@ -1861,7 +1894,11 @@ const retryMap = new Map<number, number>()
 // ---- 自动预载下一章 ----
 // 独立的章缓存 + 独立的中止通道：跨章切换（stopReadAloud + ttsAbort.abort）不会误杀它；
 // 仅在换音色/换语速/手动跳章/组件卸载时作废。
-const nextChapterCache = ref<{ chapter: number; entries: Map<number, { blob: Blob; url: string }> } | null>(null)
+const nextChapterCache = ref<{
+  chapter: number
+  entries: Map<number, { blob: Blob; url: string }>
+  target: { map: Map<number, { blob: Blob; url: string }> }
+} | null>(null)
 const nextPreloading = ref<{ total: number; done: number } | null>(null)
 let nextPreloadGeneration = 0
 let nextPreloadAbort: AbortController | null = null
@@ -1883,7 +1920,12 @@ const nextChapterReady = computed(() => nextChapterCache.value?.chapter === curr
 function promoteNextChapterCache() {
   const nc = nextChapterCache.value
   if (!nc || nc.chapter !== currentChapter.value) return
-  for (const [i, e] of nc.entries) if (!audioCache.has(i)) audioCache.set(i, e)
+  for (const [i, e] of nc.entries) {
+    if (!audioCache.has(i)) audioCache.set(i, e)
+    else URL.revokeObjectURL(e.url)
+  }
+  // 让已启动的 worker 在提升后继续写入当前播放缓存，而不是脱离管理的旧 Map
+  nc.target.map = audioCache
   nextChapterCache.value = null
 }
 
@@ -1901,38 +1943,52 @@ function maybePreloadNextChapter() {
 
 async function startNextChapterPreload(chapter: number) {
   const gen = ++nextPreloadGeneration
-  nextPreloadAbort = new AbortController()
-  const texts = extractParagraphs(book.value?.content?.[chapter]?.content || '')
-    .map(h => h.replace(/<[^>]*>/g, ' ').trim())
-    .filter(Boolean)
-  if (texts.length === 0) return
+  const abort = new AbortController()
+  nextPreloadAbort = abort
+  const chapterData = book.value?.content?.[chapter]
+  if (!chapterData) return
+  sanitizeChapterIfNeeded(chapterData)
+  const paragraphs = extractParagraphs(chapterData.content)
+  const tasks = paragraphs.flatMap((html, index) => {
+    const text = html.replace(/<[^>]*>/g, ' ').trim()
+    return text ? [{ index, text }] : []
+  })
+  if (tasks.length === 0) {
+    if (gen === nextPreloadGeneration) nextPreloadAbort = null
+    return
+  }
 
-  // 本地 Map 引用：若跳章提升提前消费了容器，在飞请求的结果仍会写入
-  // 同一个 Map 对象（提升后即 audioCache 的Backing Store），不会丢失
   const entries = new Map<number, { blob: Blob; url: string }>()
-  nextChapterCache.value = { chapter, entries }
-  nextPreloading.value = { total: texts.length, done: 0 }
+  // worker 通过 target.map 写入；提升时 target.map 切到 audioCache，在飞结果随之进入当前播放缓存
+  const target = { map: entries }
+  nextChapterCache.value = { chapter, entries, target }
+  nextPreloading.value = { total: tasks.length, done: 0 }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
   const voice = selectedVoiceName.value.replace('edge:', '')
   const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
 
-  const tasks = texts.map((text, index) => ({ index, text }))
   await runSynthWorkers(tasks, {
     voice,
     timeoutMs: timeout,
-    signal: nextPreloadAbort.signal,
+    signal: abort.signal,
     concurrency: isLocal ? 1 : 3,
-    stillValid: () => gen === nextPreloadGeneration,
+    stillValid: () => gen === nextPreloadGeneration && !abort.signal.aborted,
     onDone: () => { if (nextPreloading.value) nextPreloading.value.done++ },
     onFail: () => { console.warn(`[TTS] 下一章预载部分段落失败，保留已缓存部分`) },
-    onStore: (i, blob) => { entries.set(i, { blob, url: URL.createObjectURL(blob) }) },
+    onStore: (i, blob) => {
+      const destination = target.map
+      if (!destination.has(i)) destination.set(i, { blob, url: URL.createObjectURL(blob) })
+    },
   })
 
   if (gen !== nextPreloadGeneration) return
   nextPreloading.value = null
+  nextPreloadAbort = null
   const title = book.value?.content?.[chapter]?.title || `第 ${chapter + 1} 章`
   showTtsToast(`下一章「${title}」已预载 ✓`, 3000)
+  // 若本次预载已经随自动跳章提升，启动下一章预载链
+  if (currentChapter.value === chapter && !nextChapterCache.value) maybePreloadNextChapter()
 }
 
 async function playEdgeSentence(index: number) {
@@ -1985,7 +2041,12 @@ async function playEdgeSentence(index: number) {
     currentSentenceIndex.value = index
     scrollToSentence(index)
   }
-  audio.onended = () => { URL.revokeObjectURL(url); currentAudio = null; advanceToNext(index) }
+  audio.onended = () => {
+    if (gen !== ttsGeneration) return
+    URL.revokeObjectURL(url)
+    currentAudio = null
+    advanceToNext(index)
+  }
   audio.onerror = () => {
     if (gen !== ttsGeneration) return
     URL.revokeObjectURL(url)
@@ -2010,8 +2071,13 @@ function handleEdgeError(index: number) {
 
   if (tries <= TTS_RETRY_BEFORE_SKIP) {
     const delay = Math.min(500 * Math.pow(2, tries - 1), 2000)
+    const gen = ttsGeneration
     showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
-    setTimeout(() => { isSpeechError.value = false; playEdgeSentence(index) }, delay)
+    setTimeout(() => {
+      if (gen !== ttsGeneration) return
+      isSpeechError.value = false
+      playEdgeSentence(index)
+    }, delay)
   } else {
     retryMap.delete(index)
     // 重试已达上限：
@@ -2111,9 +2177,14 @@ function handleSpeechError(index: number) {
 
   if (tries <= TTS_RETRY_BEFORE_SKIP) {
     const delay = Math.min(500 * Math.pow(2, tries - 1), 2000)
+    const gen = ttsGeneration
     showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
     // 第 2 次重试改用浏览器默认语音（Windows 部分系统音色是"幽灵音色"，选了也发不出声）
-    setTimeout(() => { isSpeechError.value = false; playSpeechSentence(index, tries >= 2) }, delay)
+    setTimeout(() => {
+      if (gen !== ttsGeneration) return
+      isSpeechError.value = false
+      playSpeechSentence(index, tries >= 2)
+    }, delay)
   } else {
     retryMap.delete(index)
     showTtsToast(`第${index + 1}句朗读失败，已跳过`, 2500)
@@ -2139,14 +2210,32 @@ function advanceToNext(currentIdx: number) {
 
 // ---- 自动跳章 ----
 let nextChapterTimer: number | null = null
+function cancelPendingChapterAdvance() {
+  if (!nextChapterTimer) {
+    isAutoAdvancingChapter = false
+    return
+  }
+  clearTimeout(nextChapterTimer)
+  nextChapterTimer = null
+  isAutoAdvancingChapter = false
+  // 自动跳章已推进章节但尚未开播：手动导航打断后旧音频已结束、新章不会开播，
+  // 直接停止以免停在"播放中"却没有声音（跳到同一章时章节 watcher 不会触发）
+  stopReadAloud()
+}
+
 function tryNextChapter() {
   if (isAutoAdvancingChapter) return
   if (currentChapter.value < (book.value?.content?.length || 1) - 1) {
     isAutoAdvancingChapter = true
     currentChapter.value++
     if (nextChapterTimer) clearTimeout(nextChapterTimer)
+    const gen = ttsGeneration
     nextChapterTimer = window.setTimeout(() => {
       nextChapterTimer = null
+      if (gen !== ttsGeneration) {
+        isAutoAdvancingChapter = false
+        return
+      }
       isAutoAdvancingChapter = false
       // keepNextCache=true：下一章预载缓存穿越跳章，由 startReadAloud 里的 promote 并入
       stopReadAloud(true)
@@ -2167,28 +2256,36 @@ function stopReadAloud(keepNextCache = false) {
   retryMap.clear()
   cancelChapterLoad()
   if (!keepNextCache) cancelNextPreload()
+  cancelPendingChapterAdvance()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
   isReadAloudPlaying.value = false
   isSpeechError.value = false
   ttsState = 'idle'
+  pendingReadAloudGeneration = null
 }
 
 async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
   // keepNextCache=true：下一章预载缓存需要存活，紧随其后的 promote 会并入新章
   stopReadAloud(true)
+  const gen = ttsGeneration
+  pendingReadAloudGeneration = gen
   promoteNextChapterCache()
 
   if (!skipVoiceLoad) {
     await loadAllVoices()
+    if (gen !== ttsGeneration) return
     if (voiceCache.value.length === 0) {
+      pendingReadAloudGeneration = null
       showTtsToast('未找到可用音色')
       return
     }
   }
 
+  if (gen !== ttsGeneration) return
   // 系统语音（移动端/用户直选）：无合成概念，直接播放
   if (ttsEngine.value === 'speech') {
+    pendingReadAloudGeneration = null
     showTtsToast('开始朗读', 1500)
     playSpeechSentence(startIndex)
     return
@@ -2199,9 +2296,12 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
   const fullyCached = total > 0 && sentences.value.every((_, i) => audioCache.has(i))
   if (!fullyCached) {
     const ok = await loadChapterAudio(startIndex)
-    if (!ok) return // 用户取消或已切换
+    if (gen !== ttsGeneration) return
+    if (!ok) { pendingReadAloudGeneration = null; return } // 用户取消或已切换
   }
 
+  if (gen !== ttsGeneration) return
+  pendingReadAloudGeneration = null
   ttsAbort = new AbortController()
   startProxyHealthCheck()
   showTtsToast('开始朗读', 1500)
@@ -2294,10 +2394,15 @@ function onVoiceChange() {
   try { localStorage.setItem('reader-voice', selectedVoiceName.value) } catch {}
   forceSpeechFallback.value = false // 用户主动换音色 = 想重试在线链路
   lastEngineNotified = ''
-  if (ttsState !== 'idle') {
+  const pendingStart = pendingReadAloudGeneration === ttsGeneration
+    || !!chapterLoading.value
+  const active = ttsState !== 'idle'
+  if (active || pendingStart) {
     const idx = currentSentenceIndex.value
     stopReadAloud()
     startReadAloud(idx, true) // 跳过 loadAllVoices，直接用当前列表+新音色
+  } else if (nextPreloading.value) {
+    stopReadAloud()
   }
 }
 
@@ -2305,10 +2410,15 @@ function onVoiceChange() {
 // 语速调整
 function updateSettings() {
   try { localStorage.setItem('reader-speech-rate', String(speechRate.value)) } catch {}
-  if (ttsState !== 'idle') {
+  const pendingStart = pendingReadAloudGeneration === ttsGeneration
+    || !!chapterLoading.value
+  const active = ttsState !== 'idle'
+  if (active || pendingStart) {
     const idx = currentSentenceIndex.value
     stopReadAloud()
     startReadAloud(idx, true)
+  } else if (nextPreloading.value) {
+    stopReadAloud()
   }
 }
 
@@ -2461,6 +2571,7 @@ function confirmJump() {
   const max = book.value?.content?.length || 1
   const target = Number(jumpInput.value)
   if (!isNaN(target) && target >= 1 && target <= max) {
+    cancelPendingChapterAdvance()
     currentChapter.value = target - 1
     scrollToChapterStart()
   }
@@ -2568,6 +2679,10 @@ onMounted(async () => {
 
 // 章节变化时重置段落索引并加载划线
 watch(currentChapter, async () => {
+  const autoAdvancing = isAutoAdvancingChapter
+  // 手动切章必须在第一次 await 前失效旧播放/合成任务；自动跳章保留 next-cache
+  if (!autoAdvancing) stopReadAloud()
+
   currentSentenceIndex.value = 0
   sentenceRefs.value = []
   // 按需消毒：切换到的章节若未消毒（旧书），先消毒再渲染
@@ -2576,7 +2691,7 @@ watch(currentChapter, async () => {
   }
   // 非自动跳章的章节切换（手动点目录/上下章/书签）使下一章预载失效；
   // 自动跳章场景的缓存由 startReadAloud 里的 promoteNextChapterCache 提升并入
-  if (!isAutoAdvancingChapter) cancelNextPreload()
+  if (!autoAdvancing) cancelNextPreload()
 
   // 保存阅读进度
   if (bookId.value && book.value) {
@@ -2597,7 +2712,7 @@ watch(currentChapter, async () => {
   }
 
   // 自动跳章时不停止朗读（由 utterance.onend 继续下一章）
-  if (!isAutoAdvancingChapter && isReadAloudPlaying.value) {
+  if (!autoAdvancing && isReadAloudPlaying.value) {
     stopReadAloud()
   }
   loadHighlights()
@@ -2605,6 +2720,7 @@ watch(currentChapter, async () => {
 
 // 目录点击处理
 function onTocClick(idx: number) {
+  cancelPendingChapterAdvance()
   currentChapter.value = idx
   if (bookFormat.value === 'pdf' && book.value?.toc?.[idx]) {
     // PDF: 从 toc 中读取起始页码
