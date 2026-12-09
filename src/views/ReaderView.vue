@@ -30,7 +30,7 @@
       <div v-if="showTocPanel" class="resize-bar" @mousedown="startResize"></div>
 
   <!-- 主阅读区 -->
-  <main class="reader-main" :class="{ 'page-mode': readerStore.readerMode === 'page' && pageModeAvailable }" ref="mainRef" @click="handleMainClick">
+  <main class="reader-main" :class="{ 'page-mode': readerStore.readerMode === 'page' && pageModeAvailable }" ref="mainRef" @click="handleMainClick" @scroll.passive="schedulePositionSave">
     <PdfReader
       ref="pdfReaderRef"
       v-if="book && bookFormat === 'pdf'"
@@ -47,6 +47,8 @@
       :highlighter-width="highlighterWidth"
       @annotations-change="handlePdfAnnotationsChange"
       @erase-annotation="handleEraseAnnotation"
+      @position-change="schedulePositionSave"
+      @ready="onPdfReady"
     />
     <div v-if="book && bookFormat === 'pdf'" class="pdf-controls-bar">
       <div class="pdf-annotation-toolbar" :class="{ 'annotation-active': annotationMode }">
@@ -185,15 +187,15 @@
 
       <!-- 翻页模式 -->
       <div v-else-if="readerStore.readerMode === 'page' && pageModeAvailable" class="reader-page-mode">
-        <div class="page-viewport" :style="contentStyle" @mouseup="handleTextSelection">
+        <div class="page-viewport" :style="contentStyle" @mouseup="handleTextSelection" @load.capture="onPageMediaSettled" @error.capture="onPageMediaSettled">
           <div class="page-col-left">
             <template v-for="(item, i) in currentPageData?.left || []" :key="'l'+pageNum+'-'+i">
-              <p v-html="item.html" :class="{ 'read-aloud-active': isReadAloudPlaying && item.idx === currentSentenceIndex, 'clickable-during-tts': isTtsActive }" @click="onParagraphClick(item.idx, $event)"/>
+              <div class="page-paragraph" v-html="item.html" :class="{ 'read-aloud-active': isReadAloudPlaying && item.idx === currentSentenceIndex, 'clickable-during-tts': isTtsActive }" @click="onParagraphClick(item.idx, $event)"/>
             </template>
           </div>
           <div class="page-col-right">
             <template v-for="(item, i) in currentPageData?.right || []" :key="'r'+pageNum+'-'+i">
-              <p v-html="item.html" :class="{ 'read-aloud-active': isReadAloudPlaying && item.idx === currentSentenceIndex, 'clickable-during-tts': isTtsActive }" @click="onParagraphClick(item.idx, $event)"/>
+              <div class="page-paragraph" v-html="item.html" :class="{ 'read-aloud-active': isReadAloudPlaying && item.idx === currentSentenceIndex, 'clickable-during-tts': isTtsActive }" @click="onParagraphClick(item.idx, $event)"/>
             </template>
           </div>
         </div>
@@ -350,133 +352,31 @@
                 </svg>
                 <span>全部</span>
               </button>
-              <button class="close-btn" @click="rightPanel = ''">
+              <button class="close-btn" @click="rightPanel = ''" aria-label="关闭面板">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
           </div>
           <div class="bottom-panel-bd">
             <!-- 朗读面板 -->
-            <div v-if="rightPanel === 'readAloud'" class="read-aloud-panel">
-              <!-- 播放主控卡：渐变背景 + 动态状态指示 -->
-              <div class="panel-card ra-hero-card" :class="{ 'is-playing': isReadAloudPlaying, 'is-error': isSpeechError }">
-                <div class="ra-hero-top">
-                  <div class="ra-status-pill">
-                    <span class="ra-status-dot"></span>
-                    <span class="ra-status-text">{{ isSpeechError ? '出错' : isReadAloudPlaying ? '正在朗读' : chapterLoading ? '本章加载中' : isVoicesLoaded ? '准备就绪' : '加载中' }}</span>
-                  </div>
-                </div>
-                <div class="ra-hero-play">
-                  <button class="ra-play-btn" @click="toggleReadAloud" :title="isReadAloudPlaying ? '暂停' : '开始朗读（先加载本章音频）'" :disabled="voiceCache.length === 0 || !!chapterLoading">
-                    <svg v-if="isReadAloudPlaying" viewBox="0 0 24 24" width="30" height="30" fill="currentColor">
-                      <rect x="6" y="4" width="4" height="16" rx="1.2"></rect>
-                      <rect x="14" y="4" width="4" height="16" rx="1.2"></rect>
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24" width="30" height="30" fill="currentColor">
-                      <path d="M7 4.5a1 1 0 0 1 1.55-.83l11 7.5a1 1 0 0 1 0 1.66l-11 7.5A1 1 0 0 1 7 19.5v-15z"></path>
-                    </svg>
-                  </button>
-                  <div v-if="isReadAloudPlaying" class="ra-wave" aria-hidden="true">
-                    <span></span><span></span><span></span><span></span><span></span>
-                  </div>
-                </div>
-                <div class="ra-hero-hint">{{ isReadAloudPlaying ? '点击当前段落停止 · 点其他段落跳转' : selectedVoiceName.startsWith('speech:') ? '点击播放，开始聆听' : '点击朗读：先加载本章音频，完成后自动开始' }}</div>
-                <!-- 本章加载进度 + 下一章预载状态 -->
-                <div class="ra-preload-row">
-                  <template v-if="chapterLoading">
-                    <div class="ra-preload-progress">
-                      <div class="ra-preload-bar"><div class="ra-preload-fill" :style="{ width: Math.min(100, chapterLoading.done / chapterLoading.total * 100) + '%' }"></div></div>
-                      <span class="ra-preload-text">本章加载 {{ chapterLoading.done }}/{{ chapterLoading.total }}<template v-if="chapterLoading.failed"> · 失败 {{ chapterLoading.failed }}</template></span>
-                      <button class="ra-preload-cancel" @click="cancelChapterLoad" title="取消加载">取消</button>
-                    </div>
-                  </template>
-                  <template v-else-if="nextPreloading">
-                    <span class="ra-preload-hint">本章朗读中 · 下一章预载 {{ nextPreloading.done }}/{{ nextPreloading.total }}…</span>
-                  </template>
-                  <template v-else-if="nextChapterReady">
-                    <span class="ra-preload-hint ra-preload-ready">下一章已预载 ✓ 本章读完无缝衔接</span>
-                  </template>
-                  <template v-else-if="!selectedVoiceName.startsWith('speech:') && !isReadAloudPlaying">
-                    <span class="ra-preload-hint">本章加载完成后将自动预载下一章，章间无缝衔接</span>
-                  </template>
-                </div>
-              </div>
-
-              <!-- 音色选择卡：按引擎分组 -->
-              <div class="panel-card">
-                <div class="card-label">音色</div>
-
-                <div v-if="voiceCache.some(v => v.group === 'edge')" class="ra-voice-group-label">在线 · Edge</div>
-                <div class="ra-voice-grid">
-                  <button
-                    v-for="voice in voiceCache.filter(v => v.group === 'edge')" :key="voice.id"
-                    class="ra-voice-chip"
-                    :class="{ active: selectedVoiceName === voice.id }"
-                    @click="selectedVoiceName = voice.id; onVoiceChange()"
-                  >
-                    <span class="ra-voice-avatar" :class="voice.gender === '男' ? 'm' : 'f'">{{ voice.name.charAt(0) }}</span>
-                    <span class="ra-voice-info">
-                      <span class="ra-voice-name">{{ voice.name }}</span>
-                      <span class="ra-voice-style">{{ voice.style }}</span>
-                    </span>
-                  </button>
-                </div>
-
-                <template v-if="!isMobilePlatform">
-                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-group-label" style="margin-top: 8px;">离线 · 本地</div>
-                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-local-hint">CPU 合成速度有限，连续朗读可能有停顿；日常推荐在线音色，断网/应急时用本地</div>
-                  <div v-if="voiceCache.some(v => v.group === 'local')" class="ra-voice-grid">
-                    <button
-                      v-for="voice in voiceCache.filter(v => v.group === 'local')" :key="voice.id"
-                      class="ra-voice-chip"
-                      :class="{ active: selectedVoiceName === voice.id }"
-                      @click="selectedVoiceName = voice.id; onVoiceChange()"
-                    >
-                      <span class="ra-voice-avatar" :class="voice.gender === '男' ? 'm' : 'f'">{{ voice.name.charAt(0) }}</span>
-                      <span class="ra-voice-info">
-                        <span class="ra-voice-name">{{ voice.name }}</span>
-                        <span class="ra-voice-style">{{ voice.style }}</span>
-                      </span>
-                    </button>
-                  </div>
-
-                  <!-- 本地语音包未安装时提供下载入口 -->
-                  <div v-if="localTtsStatus && (!localTtsStatus.melo || !localTtsStatus.kokoro)" class="ra-local-download">
-                    <button v-if="!localTtsStatus.melo" class="ra-download-btn" :disabled="!!localTtsStatus.downloading" @click="downloadLocalModel('melo')">
-                      {{ localTtsStatus.downloading === 'melo' ? 'MeloTTS 下载中…' : '下载 MeloTTS 包 · 170MB' }}
-                    </button>
-                    <button v-if="!localTtsStatus.kokoro" class="ra-download-btn" :disabled="!!localTtsStatus.downloading" @click="downloadLocalModel('kokoro')">
-                      {{ localTtsStatus.downloading === 'kokoro' ? 'Kokoro 下载中…' : '下载 Kokoro 包 · 365MB（100音色）' }}
-                    </button>
-                  </div>
-                </template>
-
-                <div v-if="voiceCache.some(v => v.group === 'speech')" class="ra-voice-group-label" style="margin-top: 8px;">系统语音（兜底）</div>
-                <div v-if="voiceCache.some(v => v.group === 'speech')" class="ra-voice-grid">
-                  <button
-                    v-for="voice in voiceCache.filter(v => v.group === 'speech')" :key="voice.id"
-                    class="ra-voice-chip"
-                    :class="{ active: selectedVoiceName === voice.id }"
-                    @click="selectedVoiceName = voice.id; onVoiceChange()"
-                  >
-                    <span class="ra-voice-avatar" :class="voice.gender === '男' ? 'm' : 'f'">{{ voice.name.charAt(0) }}</span>
-                    <span class="ra-voice-info">
-                      <span class="ra-voice-name">{{ voice.name }}</span>
-                      <span class="ra-voice-style">{{ voice.style }}</span>
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- 语速卡 -->
-              <div class="panel-card">
-                <div class="card-label">语速</div>
-                <div class="setting-row ra-rate-row">
-                  <input type="range" min="0.5" max="1.5" step="0.1" v-model="speechRate" @change="updateSettings" />
-                  <span class="setting-value">{{ speechRate.toFixed(1) }}x</span>
-                </div>
-              </div>
-            </div>
+            <ReadAloudPanel
+              v-if="rightPanel === 'readAloud'"
+              :phase="playbackPhase" :error="playbackError"
+              :chapter-title="book?.content?.[currentChapter]?.title || ''"
+              :sentence="currentSentenceIndex" :total="sentences.length"
+              :voices="voiceCache" :selected="selectedVoiceName"
+              :voices-loading="voicesLoading" :voices-error="voicesError"
+              :rate="speechRate" :mobile="isMobilePlatform" :buffer="chapterBuffer"
+              :next-progress="nextPreloading" :next-ready="nextChapterReady"
+              :fallback="forceSpeechFallback || defaultSpeechVoice" :local-status="localTtsStatus"
+              :gpu-busy="gpuBusy" :gpu-error="gpuError"
+              @gpu-detect="configureGpu()" @gpu-toggle="configureGpu"
+              @toggle="toggleReadAloud" @stop="stopReadAloud()"
+              @reload="loadAllVoices(true)"
+              @voice="id => { selectedVoiceName = id; onVoiceChange() }"
+              @rate="value => speechRate = value" @rate-commit="updateSettings"
+              @download="downloadLocalModel"
+            />
 
             <!-- 书架 -->
             <div v-if="rightPanel === 'shelf'" class="shelf-panel">
@@ -690,7 +590,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { StorageService } from '@/services/StorageService'
 import { useReaderStore } from '@/stores/reader'
 import PdfReader from '@/components/PdfReader.vue'
-import type { NoteRecord, BookmarkRecord, ParsedBook } from '@/types'
+import ReadAloudPanel, { type PlaybackPhase, type AudioBufferProgress, type LocalTtsStatus } from '@/components/ReadAloudPanel.vue'
+import type { NoteRecord, BookmarkRecord, ParsedBook, ProgressRecord } from '@/types'
 import {
   getFileIdFromPdf,
   loadAnnotationsAsync,
@@ -700,6 +601,8 @@ import {
   type PdfAnnotation
 } from '@/utils/annotationStorage'
 import { sanitizeBookHtml } from '@/utils/sanitize'
+import { useReadingTime } from '@/composables/useReadingTime'
+import { profileStorageKey } from '@/services/GuestService'
 
 const route = useRoute()
 const router = useRouter()
@@ -711,6 +614,7 @@ const goToLibrary = () => {
 
 const bookId = computed(() => route.params.id as string)
 let bookLoadGeneration = 0
+let readerDisposed = false
 
 // 按需消毒标记：已消毒的章节 id（换书时重置）
 const sanitizedChapterIds = ref<Set<string>>(new Set())
@@ -752,51 +656,53 @@ function startClock() {
   timeTimer = window.setInterval(update, 1000)
 }
 
-// 阅读时长追踪（秒）
-let readingTimeTimer: number | undefined
-const sessionReadingTime = ref(0)
-let lastSavedTime = 0 // 已保存的时长
-async function startReadingTimeTracker() {
-  if (readingTimeTimer) clearInterval(readingTimeTimer)
-  sessionReadingTime.value = 0
-  lastSavedTime = 0
-  readingTimeTimer = window.setInterval(async () => {
-    sessionReadingTime.value++
-    // 每 30 秒保存一次进度
-    if (sessionReadingTime.value % 30 === 0 && bookId.value) {
-      await saveReadingTime()
-    }
-  }, 1000)
+const readingSession = useReadingTime()
+let progressReady = false
+let activeProgressBookId = ''
+let positionSaveTimer: ReturnType<typeof setTimeout> | undefined
+let pdfReady = false
+let pendingPdfPosition: { id: string; fraction: number } | null = null
+let changingReaderMode = false
+
+function restorePdfPosition() {
+  if (!pdfReady || pendingPdfPosition?.id !== bookId.value) return
+  pdfReaderRef.value?.restoreProgress(pendingPdfPosition.fraction)
+  pendingPdfPosition = null
 }
-async function saveReadingTime() {
-  if (!bookId.value || !book.value || sessionReadingTime.value <= lastSavedTime) return
-  const timeToSave = sessionReadingTime.value - lastSavedTime
-  try {
-    const currentProgress = await StorageService.getProgress(bookId.value)
-    const totalReadingTime = (currentProgress?.readingTime || 0) + timeToSave
-    await StorageService.saveProgress({
-      bookId: bookId.value,
-      chapterId: currentProgress?.chapterId || book.value.content?.[currentChapter.value]?.id || String(currentChapter.value),
-      position: currentProgress?.position ?? 0,
-      percentage: currentProgress?.percentage ?? 0,
-      updatedAt: Date.now(),
-      readingTime: totalReadingTime,
-    })
-    lastSavedTime = sessionReadingTime.value
-  } catch (e) {
-    console.error('[Reader] 阅读时长保存失败:', e)
-  }
+
+function onPdfReady(data: ArrayBuffer) {
+  if (data !== rawFile.value) return
+  pdfReady = true
+  restorePdfPosition()
 }
-async function stopReadingTimeTracker() {
-  if (readingTimeTimer) {
-    clearInterval(readingTimeTimer)
-    readingTimeTimer = undefined
+
+function schedulePositionSave() {
+  if (!progressReady || changingReaderMode) return
+  clearTimeout(positionSaveTimer)
+  positionSaveTimer = setTimeout(() => { void savePosition() }, 300)
+}
+
+async function savePosition() {
+  clearTimeout(positionSaveTimer)
+  if (!progressReady || !activeProgressBookId || !book.value) return
+  const chapterIndex = currentChapter.value
+  const mode = bookFormat.value === 'pdf' ? 'pdf' : readerStore.readerMode
+  if (mode === 'pdf' && !pdfReady) return
+  const el = mainRef.value
+  const fraction = mode === 'pdf' ? pdfReaderRef.value?.getProgressFraction() ?? 0
+    : el ? Math.max(0, Math.min(1, el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight))) : 0
+  const withinChapter = mode === 'page' ? (pageNum.value - 1) / Math.max(1, totalPageNum.value) : fraction
+  const progress: ProgressRecord = {
+    bookId: activeProgressBookId,
+    chapterId: book.value.content[chapterIndex]?.id ?? '',
+    position: mode === 'page' ? pageNum.value : fraction,
+    positionMode: mode,
+    ...(mode !== 'pdf' ? { textAnchor: captureTextAnchor(mode) } : {}),
+    percentage: mode === 'pdf' ? fraction * 100 : (chapterIndex + withinChapter) / Math.max(1, book.value.content.length) * 100,
+    updatedAt: Date.now(),
   }
-  // 离开时保存最终时长
-  if (sessionReadingTime.value > 0 && sessionReadingTime.value > lastSavedTime && bookId.value) {
-    await saveReadingTime()
-  }
-  sessionReadingTime.value = 0
+  try { await StorageService.saveProgress(progress) }
+  catch (error) { console.error('[Reader] 阅读位置保存失败:', error) }
 }
 
 // 阅读字数统计
@@ -852,26 +758,126 @@ const uiHidden = ref(false)  // 全屏沉浸模式：隐藏所有 UI
 // 翻页模式
 const pageNum = ref(1)
 const totalPageNum = ref(1)
-const pages = ref<Array<{ left: Array<{ html: string, idx: number }>, right: Array<{ html: string, idx: number }> }>>([])
+type PageParagraph = { html: string; idx: number; offset: number }
+type ReaderPage = { left: PageParagraph[]; right: PageParagraph[] }
+type TextAnchor = NonNullable<ProgressRecord['textAnchor']>
+let restoredScrollAnchor: { anchor: TextAnchor; chapter: string; top: number; height: number; width: number } | null = null
+const pages = ref<ReaderPage[]>([])
 // 句子索引 -> 所在页码（1-based）。recalcPages 时同步生成，供 TTS/跳转 O(1) 查页
 const sentenceToPage = new Map<number, number>()
 // recalcPages 的版本号，防止异步重试与新一轮重算冲突
 let recalcVersion = 0
 let recalcRetries = 0
+let paginatedChapter = ''
+let chapterEndTarget: number | null = null
+const pageImageSizes = new Map<string, { width: number; height: number }>()
 
 const currentPageData = computed(() => {
   if (pages.value.length === 0) return null
   return pages.value[Math.min(pageNum.value, pages.value.length) - 1]
 })
 
-// 记录某段索引所在页（一个段可能跨多页，记录其出现的所有页）
+function captureTextAnchor(mode: 'scroll' | 'page'): TextAnchor {
+  if (mode === 'page') {
+    const first = currentPageData.value?.left[0] || currentPageData.value?.right[0]
+    return { paragraph: first?.idx ?? 0, offset: first?.offset ?? 0 }
+  }
+  const main = mainRef.value
+  // A restored character can share a line with earlier text, or be clamped by
+  // the chapter end. Keep its identity until the reader actually scrolls.
+  if (main && restoredScrollAnchor?.chapter === `${bookId.value}:${currentChapter.value}`
+    && Math.abs(main.scrollTop - restoredScrollAnchor.top) < 1
+    && main.scrollHeight === restoredScrollAnchor.height && main.clientWidth === restoredScrollAnchor.width) {
+    return restoredScrollAnchor.anchor
+  }
+  restoredScrollAnchor = null
+  const top = (mainRef.value?.getBoundingClientRect().top ?? 0) + 64
+  let paragraph = sentenceRefs.value.findIndex(el => el?.getBoundingClientRect().bottom > top)
+  if (paragraph < 0) paragraph = Math.max(0, sentences.value.length - 1)
+  const el = sentenceRefs.value[paragraph]
+  if (!el) return { paragraph, offset: 0 }
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let offset = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0
+    if (length) {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      if (range.getBoundingClientRect().bottom > top) {
+        let lo = 0, hi = length - 1
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          range.setStart(node, mid)
+          range.setEnd(node, mid + 1)
+          if (range.getBoundingClientRect().bottom > top) hi = mid
+          else lo = mid + 1
+        }
+        return { paragraph, offset: offset + lo }
+      }
+    }
+    offset += length
+  }
+  return { paragraph, offset: 0 }
+}
+
+function restoreTextAnchor(anchor: TextAnchor, mode: 'scroll' | 'page') {
+  if (!Number.isInteger(anchor.paragraph) || !Number.isFinite(anchor.offset)) return
+  const paragraph = Math.max(0, Math.min(sentences.value.length - 1, anchor.paragraph))
+  const offset = Math.max(0, anchor.offset)
+  if (mode === 'page') {
+    let targetPage = sentenceToPage.get(paragraph) ?? 1
+    pages.value.forEach((page, index) => {
+      if ([...page.left, ...page.right].some(item => item.idx === paragraph && item.offset <= offset)) targetPage = index + 1
+    })
+    pageNum.value = targetPage
+    return
+  }
+  const el = sentenceRefs.value[paragraph]
+  const main = mainRef.value
+  if (!el || !main) return
+  let rect = el.getBoundingClientRect()
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let remaining = offset
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0
+    if (length && remaining < length) {
+      const range = document.createRange()
+      range.setStart(node, remaining)
+      range.setEnd(node, remaining + 1)
+      rect = range.getBoundingClientRect()
+      break
+    }
+    remaining -= length
+  }
+  main.scrollTop += rect.top - main.getBoundingClientRect().top - 64
+  restoredScrollAnchor = { anchor, chapter: `${bookId.value}:${currentChapter.value}`, top: main.scrollTop, height: main.scrollHeight, width: main.clientWidth }
+}
+
+function queuePageRecalculation() {
+  if (readerDisposed || readerStore.readerMode !== 'page' || !pageModeAvailable.value) return
+  clearTimeout(recalcDebounceTimer)
+  recalcDebounceTimer = window.setTimeout(recalcPages, 100)
+}
+
+function onPageMediaSettled(event: Event) {
+  const img = event.target
+  if (!(img instanceof HTMLImageElement) || !img.closest('.page-col-left, .page-col-right')) return
+  const source = img.currentSrc || img.src
+  const previous = pageImageSizes.get(source)
+  if (previous?.width === img.naturalWidth && previous?.height === img.naturalHeight) return
+  pageImageSizes.set(source, { width: img.naturalWidth, height: img.naturalHeight })
+  queuePageRecalculation()
+}
+
+// 记录某段首次出现的页，供朗读定位。
 function indexPage(idx: number, pageNo: number) {
   // 只记录该 idx 第一次出现的页（首段从上一页延续时，归到起始页）
   if (!sentenceToPage.has(idx)) sentenceToPage.set(idx, pageNo)
 }
 
 function recalcPages() {
-  const vp = document.querySelector('.page-viewport') as HTMLElement
+  if (readerDisposed || readerStore.readerMode !== 'page' || !pageModeAvailable.value) return
+  const vp = mainRef.value?.querySelector<HTMLElement>('.page-viewport')
   if (!vp) {
     // viewport 尚未挂载（模式切换/全屏切换瞬间），延迟重试一次，最多重试 5 次防止栈溢出
     if (recalcRetries < 5) {
@@ -884,102 +890,133 @@ function recalcPages() {
   recalcRetries = 0
 
   const cs = window.getComputedStyle(vp)
-  // 列宽按真实列容器计算，与渲染一致（P5：测量一致性）
-  const leftCol = vp.querySelector('.page-col-left') as HTMLElement
-  const realColWidth = leftCol?.clientWidth || (vp.clientWidth - 168) / 2
-  const pageHeight = vp.clientHeight - 104
+  const leftCol = vp.querySelector<HTMLElement>('.page-col-left')!
+  const realColWidth = leftCol.getBoundingClientRect().width
+  const pageHeight = vp.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
   if (pageHeight <= 0 || realColWidth <= 0) return
 
-  const margin = parseFloat(cs.fontSize) * 0.8
-
-  const measurer = document.createElement('div')
-  measurer.style.cssText = `position:absolute;visibility:hidden;width:${realColWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};padding:0;`
-  document.body.appendChild(measurer)
-  const p = document.createElement('p')
-  p.style.margin = '0 0 0.8em 0'
+  const chapterKey = `${bookId.value}:${currentChapter.value}`
+  const anchor = paginatedChapter === chapterKey
+    ? currentPageData.value?.left[0] || currentPageData.value?.right[0] : undefined
+  vp.style.setProperty('--page-content-height', `${pageHeight}px`)
+  // Measure inside the real viewport so inherited fonts, weight and scoped
+  // paragraph rules match the visible columns exactly.
+  const measurer = leftCol.cloneNode(false) as HTMLElement
+  measurer.setAttribute('aria-hidden', 'true')
+  measurer.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;width:${realColWidth}px;height:auto;overflow:visible;`
+  const p = document.createElement('div')
+  p.className = 'page-paragraph'
+  for (const attribute of leftCol.getAttributeNames()) {
+    if (attribute.startsWith('data-v-')) p.setAttribute(attribute, '')
+  }
   measurer.appendChild(p)
+  vp.appendChild(measurer)
 
-  function splitOversized(html: string): string[] {
-    if (!html) return ['']
-    const tmp = document.createElement('div')
-    tmp.innerHTML = html
-    const fullText = tmp.textContent || ''
-    if (!fullText) return [html]
-    const chunks: string[] = []
-    let remainingHtml = html
-    let remainingText = fullText
-    while (remainingText.length > 0) {
-      let lo = 1, hi = remainingText.length
-      p.textContent = remainingText
-      if (p.offsetHeight <= pageHeight) {
-        chunks.push(remainingHtml)
-        break
+  function measure(html: string) {
+    p.innerHTML = html
+    // A freshly inserted measuring image may not have decoded yet, even when
+    // the visible copy has loaded. Reserve its known intrinsic dimensions.
+    for (const img of p.querySelectorAll('img')) {
+      const size = pageImageSizes.get(img.currentSrc || img.src)
+      if (size?.width && !img.hasAttribute('width') && !img.hasAttribute('height') && !img.style.width && !img.style.height) {
+        img.width = size.width
+        img.height = size.height
       }
+    }
+    const style = getComputedStyle(p)
+    return p.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom)
+  }
+
+  function splitOversized(html: string): Array<{ html: string; offset: number }> {
+    const root = document.createElement('div')
+    root.innerHTML = html
+    let textOffset = 0
+    const boundaries: Array<{ node: Node; offset: number; textOffset: number }> = [{ node: root, offset: 0, textOffset: 0 }]
+    function visit(node: Node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        let offset = 0
+        // Keep surrogate pairs together; entities have already been decoded.
+        for (const char of node.textContent || '') {
+          offset += char.length
+          textOffset += char.length
+          boundaries.push({ node, offset, textOffset })
+        }
+      } else if (node.childNodes.length) {
+        node.childNodes.forEach(visit)
+      } else if (node.parentNode) {
+        // Empty inline elements, line breaks and images must survive splitting.
+        boundaries.push({ node: node.parentNode, offset: Array.from(node.parentNode.childNodes).indexOf(node as ChildNode) + 1, textOffset })
+      }
+    }
+    root.childNodes.forEach(visit)
+    if (boundaries.length === 1) return [{ html, offset: 0 }]
+    boundaries[boundaries.length - 1] = { node: root, offset: root.childNodes.length, textOffset }
+
+    function slice(start: number, end: number) {
+      const range = document.createRange()
+      range.setStart(boundaries[start].node, boundaries[start].offset)
+      range.setEnd(boundaries[end].node, boundaries[end].offset)
+      let fragment: Node = range.cloneContents()
+      let ancestor = range.commonAncestorContainer
+      if (ancestor.nodeType === Node.TEXT_NODE) ancestor = ancestor.parentNode!
+      // Range.cloneContents omits shared ancestors. Rebuild them so a chunk
+      // inside a styled span or link keeps the original markup on every page.
+      while (ancestor !== root) {
+        const wrapper = ancestor.cloneNode(false)
+        wrapper.appendChild(fragment)
+        fragment = wrapper
+        ancestor = ancestor.parentNode!
+      }
+      const container = document.createElement('div')
+      container.appendChild(fragment)
+      return container.innerHTML
+    }
+
+    const chunks: Array<{ html: string; offset: number }> = []
+    let start = 0
+    while (start < boundaries.length - 1) {
+      let lo = start + 1, hi = boundaries.length - 1
       while (lo < hi) {
         const mid = (lo + hi + 1) >>> 1
-        p.textContent = remainingText.substring(0, mid)
-        if (p.offsetHeight <= pageHeight) lo = mid
+        if (measure(slice(start, mid)) <= pageHeight) lo = mid
         else hi = mid - 1
       }
-      const cut = Math.max(
-        remainingText.lastIndexOf('\n', lo),
-        remainingText.lastIndexOf('。', lo),
-        remainingText.lastIndexOf('！', lo),
-        remainingText.lastIndexOf('？', lo),
-        remainingText.lastIndexOf('.', lo),
-        remainingText.lastIndexOf(' ', lo)
-      )
-      const splitAt = cut > lo * 0.4 ? cut + 1 : lo
-      let htmlChars = 0, textChars = 0, inTag = false
-      for (let i = 0; i < remainingHtml.length && textChars < splitAt; i++) {
-        const c = remainingHtml[i]
-        htmlChars++
-        if (c === '<') inTag = true
-        else if (c === '>') inTag = false
-        else if (!inTag) textChars++
-      }
-      const safeEnd = remainingHtml.lastIndexOf('>', htmlChars)
-      const finalCut = safeEnd > htmlChars * 0.6 ? safeEnd + 1 : htmlChars
-      chunks.push(remainingHtml.substring(0, finalCut))
-      remainingHtml = remainingHtml.substring(finalCut)
-      const nextTmp = document.createElement('div')
-      nextTmp.innerHTML = remainingHtml
-      remainingText = nextTmp.textContent || ''
+      chunks.push({ html: slice(start, lo), offset: boundaries[start].textOffset })
+      start = lo
     }
     return chunks
   }
 
-  const flattedParagraphs: Array<{ html: string, idx: number }> = []
+  const flattedParagraphs: PageParagraph[] = []
   const flattedHeights: number[] = []
 
-  highlightedSentences.value.forEach((para, idx) => {
-    p.innerHTML = para
-    const h = p.offsetHeight
-    if (h <= pageHeight) {
-      flattedParagraphs.push({ html: para, idx })
-      flattedHeights.push(h)
-    } else {
-      const chunks = splitOversized(para)
-      for (const chunk of chunks) {
-        p.textContent = chunk
-        flattedParagraphs.push({ html: chunk, idx })
-        flattedHeights.push(p.offsetHeight)
+  try {
+    highlightedSentences.value.forEach((para, idx) => {
+      const h = measure(para)
+      if (h <= pageHeight) {
+        flattedParagraphs.push({ html: para, idx, offset: 0 })
+        flattedHeights.push(h)
+      } else {
+        for (const chunk of splitOversized(para)) {
+          flattedParagraphs.push({ ...chunk, idx })
+          flattedHeights.push(measure(chunk.html))
+        }
       }
-    }
-  })
+    })
+  } finally {
+    measurer.remove()
+  }
 
-  document.body.removeChild(measurer)
-
-  const newPages: Array<{ left: Array<{ html: string, idx: number }>, right: Array<{ html: string, idx: number }> }> = []
+  const newPages: ReaderPage[] = []
   sentenceToPage.clear()
   let i = 0
 
   while (i < flattedParagraphs.length) {
     const pageNo = newPages.length + 1
     let leftH = 0
-    const left: Array<{ html: string, idx: number }> = []
+    const left: PageParagraph[] = []
     while (i < flattedParagraphs.length) {
-      const h = flattedHeights[i] + margin
+      const h = flattedHeights[i]
       if (left.length > 0 && leftH + h > pageHeight) break
       left.push(flattedParagraphs[i])
       indexPage(flattedParagraphs[i].idx, pageNo)
@@ -988,9 +1025,9 @@ function recalcPages() {
     }
 
     let rightH = 0
-    const right: Array<{ html: string, idx: number }> = []
+    const right: PageParagraph[] = []
     while (i < flattedParagraphs.length) {
-      const h = flattedHeights[i] + margin
+      const h = flattedHeights[i]
       if (right.length > 0 && rightH + h > pageHeight) break
       right.push(flattedParagraphs[i])
       indexPage(flattedParagraphs[i].idx, pageNo)
@@ -1002,8 +1039,18 @@ function recalcPages() {
   }
 
   pages.value = newPages
-  totalPageNum.value = newPages.length
-  if (pageNum.value > newPages.length) pageNum.value = Math.max(1, newPages.length)
+  totalPageNum.value = Math.max(1, newPages.length)
+  if (paginatedChapter !== chapterKey) pageNum.value = 1
+  if (anchor) {
+    newPages.forEach((page, index) => {
+      if ([...page.left, ...page.right].some(item => item.idx === anchor.idx && item.offset <= anchor.offset)) {
+        pageNum.value = index + 1
+      }
+    })
+  }
+  paginatedChapter = chapterKey
+  pageNum.value = Math.min(pageNum.value, totalPageNum.value)
+  schedulePositionSave()
 }
 
 function pagePrev() {
@@ -1012,14 +1059,8 @@ function pagePrev() {
   } else if (currentChapter.value > 0) {
     // 跳到上一章的最后一页
     cancelPendingChapterAdvance()
+    chapterEndTarget = currentChapter.value - 1
     currentChapter.value--
-    // 章节渲染完成后重算分页，再定位到尾页；用 version 守卫防止中途被打断
-    const v = ++recalcVersion
-    nextTick(() => {
-      if (v !== recalcVersion) return
-      recalcPages()
-      pageNum.value = totalPageNum.value
-    })
   }
 }
 
@@ -1032,8 +1073,6 @@ function pageNext() {
     currentChapter.value++
     pageNum.value = 1
     scrollToChapterStart()
-    const v = ++recalcVersion
-    nextTick(() => { if (v === recalcVersion) recalcPages() })
   }
 }
 
@@ -1043,8 +1082,6 @@ function prevChapter() {
     currentChapter.value--
     pageNum.value = 1
     scrollToChapterStart()
-    const v = ++recalcVersion
-    nextTick(() => { if (v === recalcVersion) recalcPages() })
   }
 }
 
@@ -1054,8 +1091,6 @@ function nextChapter() {
     currentChapter.value++
     pageNum.value = 1
     scrollToChapterStart()
-    const v = ++recalcVersion
-    nextTick(() => { if (v === recalcVersion) recalcPages() })
   }
 }
 
@@ -1101,7 +1136,7 @@ const currentSentenceIndex = ref(0)
 let isAutoAdvancingChapter = false // 朗读自动跳章标记
 
 // TTS 是否处于活跃状态（播放中或暂停中）
-const isTtsActive = computed(() => ttsState === 'playing' || ttsState === 'paused')
+const isTtsActive = computed(() => ['playing', 'paused', 'buffering', 'retrying'].includes(playbackPhase.value))
 
 // TTS 代理服务器配置（用于非 Edge 浏览器）
 const isProxyAvailable = ref<boolean | null>(null)
@@ -1175,8 +1210,20 @@ const contentStyle = computed(() => ({
 
 async function loadBook(id: string, generation = ++bookLoadGeneration) {
   const isCurrentLoad = () => generation === bookLoadGeneration
+  const previousPosition = savePosition()
+  progressReady = false
+  pdfReady = false
+  pendingPdfPosition = null
+  void readingSession.start('').catch(error => console.error('[Reader] 保存上一书籍时长失败:', error))
+  await previousPosition
+  if (!isCurrentLoad()) return
   book.value = null
+  restoredScrollAnchor = null
+  pageImageSizes.clear()
+  rawFile.value = null
+  bookFormat.value = ''
   currentChapter.value = 0
+  pageNum.value = 1
 
   const rec = await StorageService.getBook(id)
   if (!isCurrentLoad()) return
@@ -1199,6 +1246,10 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   // 加载上次阅读进度 - 从 chapterId 转换为 chapterIndex
   const progress = await StorageService.getProgress(id)
   if (!isCurrentLoad()) return
+  if (progress?.positionMode === 'pdf') {
+    pendingPdfPosition = { id, fraction: progress.position }
+    restorePdfPosition()
+  }
   if (progress && progress.chapterId && book.value?.content) {
     const idx = book.value.content.findIndex(ch => ch.id === progress.chapterId)
     if (idx >= 0) {
@@ -1207,7 +1258,7 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   }
   
   // 加载 PDF 标注
-  if (rec?.rawFile) {
+  if (rec?.format === 'pdf' && rec.rawFile) {
     const fileId = getFileIdFromPdf(rec.rawFile)
     const annotations = await loadAnnotationsAsync(fileId)
     if (!isCurrentLoad()) return
@@ -1218,6 +1269,21 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   await loadHighlights()
   if (!isCurrentLoad()) return
   await loadBookmarks()
+  if (!isCurrentLoad()) return
+  await nextTick()
+  if (!isCurrentLoad()) return
+  if (readerStore.readerMode === 'page' && pageModeAvailable.value) {
+    recalcPages()
+    if (progress?.textAnchor) restoreTextAnchor(progress.textAnchor, 'page')
+    else if (progress?.positionMode === 'page') pageNum.value = Math.max(1, Math.min(totalPageNum.value, progress.position))
+  } else if (pageModeAvailable.value && progress?.textAnchor) {
+    restoreTextAnchor(progress.textAnchor, 'scroll')
+  } else if (mainRef.value && progress?.positionMode === 'scroll') {
+    mainRef.value.scrollTop = progress.position * Math.max(0, mainRef.value.scrollHeight - mainRef.value.clientHeight)
+  }
+  activeProgressBookId = id
+  progressReady = true
+  void readingSession.start(id).catch(error => console.error('[Reader] 保存上一书籍时长失败:', error))
 }
 
 // 监听路由参数变化，支持在书架中切换书籍
@@ -1246,7 +1312,7 @@ function startResize() {
     resizing = false
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
-    try { localStorage.setItem('reader-sidebar-width', String(sidebarWidth.value)) } catch {}
+    try { localStorage.setItem(profileStorageKey('reader-sidebar-width'), String(sidebarWidth.value)) } catch {}
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', up)
   }
@@ -1278,8 +1344,7 @@ async function loadShelf() {
 async function openBook(id: string) {
   if (id === bookId.value) return
   rightPanel.value = ''
-  await loadBook(id)
-  router.push(`/book/${id}`)
+  await router.push(`/book/${id}`)
 }
 function toggleRight(p: 'shelf' | 'settings' | 'readAloud' | 'annotations' | 'bookmarks') {
   rightPanel.value = rightPanel.value === p ? '' : p
@@ -1468,8 +1533,13 @@ const ttsEngine = computed(() => {
 
 // ---- 状态 ----
 const isSpeechError = ref(false)
+const playbackPhase = ref<PlaybackPhase>('idle')
+const playbackError = ref('')
 const voiceCache = ref<Array<{ id: string; name: string; gender: string; style: string; group?: string }>>([])
 const isVoicesLoaded = ref(false)
+const voicesLoading = ref(false)
+const voicesError = ref('')
+let voiceLoadTask: Promise<void> | null = null
 let ttsAbort: AbortController | null = null
 
 // ---- Edge TTS 配置 ----
@@ -1479,8 +1549,9 @@ let proxyCheckTimer: number | null = null
 // ---- Edge TTS 缓冲池参数 ----
 const TTS_FETCH_TIMEOUT = 15000      // 单句合成 fetch 超时 15s（首次冷启动可能较慢）
 const TTS_RETRY_BEFORE_SKIP = 1      // 单句合成失败重试次数，仍失败则跳到下一句
-// 已合成音频缓存：index -> { blob, url }（新模型：整章加载完成后再开始朗读）
+// 已合成音频缓存：整章音频全部就绪后才开始播放。
 const audioCache = new Map<number, { blob: Blob; url: string }>()
+const chapterAudioRequests = new Map<number, Promise<Blob>>()
 
 // Edge 增强音色（仅代理可用时展示）
 const EDGE_VOICES = [
@@ -1552,44 +1623,131 @@ function stopProxyHealthCheck() {
 
 // ---- 音色加载 ----
 // 本地离线语音包状态（三层架构第 2 层）
-const localTtsStatus = ref<{ melo: boolean; kokoro: boolean; downloading: string | null; downloadError: string | null } | null>(null)
+const localTtsStatus = ref<LocalTtsStatus | null>(null)
+const gpuBusy = ref(false)
+const gpuError = ref('')
+let gpuConfigureGeneration = 0
+let gpuStatusTimer: ReturnType<typeof setTimeout> | null = null
+function pollGpuStatus() {
+  if (readerDisposed || !localTtsStatus.value?.gpu?.enabled) {
+    if (gpuStatusTimer) clearTimeout(gpuStatusTimer)
+    gpuStatusTimer = null
+    return
+  }
+  if (gpuStatusTimer) return
+  gpuStatusTimer = setTimeout(async () => {
+    gpuStatusTimer = null
+    try { await refreshLocalTtsStatus() } catch {}
+    pollGpuStatus()
+  }, 5000)
+}
+async function configureGpu(enabled?: boolean) {
+  if ((gpuBusy.value && enabled !== false) || (enabled !== undefined && !['idle', 'error'].includes(playbackPhase.value))) return
+  const generation = ++gpuConfigureGeneration
+  gpuBusy.value = true
+  gpuError.value = ''
+  if (enabled && localTtsStatus.value?.gpu) {
+    localTtsStatus.value.gpu.phase = 'starting'
+    localTtsStatus.value.gpu.reason = '正在准备 GPU，首次启动可能需要约 20 秒，可以取消。'
+  }
+  try {
+    const response = await fetch(`http://localhost:3004/api/tts/local/gpu${enabled === undefined ? '/detect' : ''}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }), signal: AbortSignal.timeout(100000),
+    })
+    const result = await response.json()
+    if (readerDisposed || generation !== gpuConfigureGeneration) return
+    if (!response.ok) {
+      if (result.status) localTtsStatus.value = result.status
+      throw new Error(result.message || 'GPU 设置未完成')
+    }
+    localTtsStatus.value = result
+    pollGpuStatus()
+  } catch (error) {
+    if (!readerDisposed && generation === gpuConfigureGeneration) {
+      gpuError.value = error instanceof Error ? error.message : 'GPU 设置未完成'
+      try { await refreshLocalTtsStatus() } catch {}
+    }
+  }
+  finally { if (generation === gpuConfigureGeneration) gpuBusy.value = false }
+}
 // 第 3 层兜底：Edge 与本地都不可用时，本次朗读会话强制切换系统语音
 const forceSpeechFallback = ref(false)
+const defaultSpeechVoice = ref(false)
 let localStatusTimer: number | null = null
+let localStatusPolling = false
+
+function pollLocalTtsDownload() {
+  if (readerDisposed || localStatusTimer !== null || localStatusPolling) return
+  localStatusTimer = window.setTimeout(async () => {
+    localStatusTimer = null
+    localStatusPolling = true
+    try {
+      await refreshLocalTtsStatus()
+      if (readerDisposed) return
+      if (!localTtsStatus.value?.downloading) {
+        if (localTtsStatus.value?.downloadError) {
+          showTtsToast('离线音色下载未完成，可以重试。', 4000)
+        } else {
+          showTtsToast('本地语音包安装完成', 3000)
+          await loadAllVoices(true)
+        }
+      }
+    } catch {
+      if (!readerDisposed) voicesError.value = '暂时无法获取下载进度，正在重新连接。'
+    } finally {
+      localStatusPolling = false
+      if (!readerDisposed && localTtsStatus.value?.downloading) pollLocalTtsDownload()
+    }
+  }, 1000)
+}
 
 async function refreshLocalTtsStatus() {
   if (isMobilePlatform.value) return
   try {
     const resp = await fetch('http://localhost:3004/api/tts/local/status', { signal: AbortSignal.timeout(3000) })
-    if (resp.ok) localTtsStatus.value = await resp.json()
-  } catch {}
+    if (!resp.ok) throw new Error('语音服务暂时无法连接')
+    const status: LocalTtsStatus = await resp.json()
+    if (readerDisposed) return
+    localTtsStatus.value = status
+    voicesError.value = ''
+    pollGpuStatus()
+    if (status.downloading) pollLocalTtsDownload()
+  } catch { throw new Error('离线音色暂未连接，在线和系统音色仍可选择。') }
 }
 
 async function downloadLocalModel(model: 'melo' | 'kokoro') {
+  if (localTtsStatus.value?.downloading) return
+  if (localTtsStatus.value) {
+    localTtsStatus.value.downloading = model
+    localTtsStatus.value.downloadError = null
+    localTtsStatus.value.downloadProgress = { phase: 'connecting', receivedBytes: 0, totalBytes: null }
+  }
   try {
     const resp = await fetch('http://localhost:3004/api/tts/local/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(10000),
     })
     const r = await resp.json()
-    if (!resp.ok) { showTtsToast(r.message || '启动下载失败', 3000); return }
+    if (!resp.ok) throw new Error(r.message || '启动下载失败')
     showTtsToast(`开始下载${model === 'melo' ? ' MeloTTS' : ' Kokoro'}语音包（约${model === 'melo' ? 170 : 365}MB），完成后自动出现`, 4000)
-    // 轮询下载状态，完成后刷新音色列表
-    if (localStatusTimer) clearInterval(localStatusTimer)
-    localStatusTimer = window.setInterval(async () => {
+    if (readerDisposed) return
+    try {
       await refreshLocalTtsStatus()
-      if (!localTtsStatus.value?.downloading) {
-        if (localStatusTimer) { clearInterval(localStatusTimer); localStatusTimer = null }
-        if (localTtsStatus.value?.downloadError) {
-          showTtsToast(`下载失败: ${localTtsStatus.value.downloadError}`, 5000)
-        } else {
-          showTtsToast('本地语音包安装完成', 3000)
-          await loadAllVoices()
-        }
-      }
-    }, 3000)
-  } catch {
+      if (!localTtsStatus.value?.downloading) await loadAllVoices(true)
+    } catch {
+      voicesError.value = '暂时无法获取下载进度，正在重新连接。'
+      pollLocalTtsDownload()
+    }
+  } catch (error) {
+    if (readerDisposed) return
+    if (localTtsStatus.value) {
+      localTtsStatus.value.downloading = null
+      localTtsStatus.value.downloadProgress = null
+      localTtsStatus.value.downloadError = error instanceof Error ? error.message : '下载失败'
+    }
     showTtsToast('TTS 代理不可用，无法下载', 3000)
   }
 }
@@ -1622,72 +1780,75 @@ function friendlyVoiceName(rawName: string): { name: string; gender: string } {
   return { name: core || rawName, gender: '' }
 }
 
-async function loadAllVoices() {
-  // 第 3 层（系统语音）在所有平台都加载，作为兜底分组展示
-  const speechVoices: Array<{ id: string; name: string; gender: string; style: string; group: string }> = []
-  try {
-    const all = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
-      if (typeof window === 'undefined' || !window.speechSynthesis) { resolve([]); return }
-      const v = window.speechSynthesis.getVoices()
-      if (v.length > 0) { resolve(v); return }
-      window.speechSynthesis.onvoiceschanged = () => resolve(window.speechSynthesis.getVoices())
-      setTimeout(() => resolve(window.speechSynthesis.getVoices() || []), 2000)
-    })
-    const zh = all.filter(v => v.lang.startsWith('zh'))
-    const list = zh.length > 0 ? zh : all
-    const seen = new Set<string>()
-    for (const v of list) {
-      // 按 voice.name 去重（Windows 会把同一音色在 OneCore/SAPI 各列一次）
-      if (seen.has(v.name)) continue
-      seen.add(v.name)
-      const friendly = friendlyVoiceName(v.name)
-      speechVoices.push({
-        id: 'speech:' + v.name,
-        name: friendly.name,
-        gender: friendly.gender,
-        style: '系统',
-        group: 'speech',
-      })
-    }
-  } catch {}
+function publishVoices(voices: typeof voiceCache.value, restoreSaved = false) {
+  voiceCache.value = voices
+  let saved = ''
+  try { saved = localStorage.getItem(profileStorageKey('reader-voice')) || '' } catch {}
+  const preferred = restoreSaved ? saved || selectedVoiceName.value : selectedVoiceName.value || saved
+  if (voices.some(voice => voice.id === preferred)) selectedVoiceName.value = preferred
+  else if (!voices.some(voice => voice.id === selectedVoiceName.value)) selectedVoiceName.value = voices[0]?.id || ''
+}
 
-  if (ttsEngine.value === 'speech' && !forceSpeechFallback.value) {
-    voiceCache.value = speechVoices.length ? speechVoices : [{ id: 'speech:default', name: '默认语音', gender: '', style: '', group: 'speech' }]
-  } else {
-    // 桌面端：Edge 在线组 + 本地离线组 + 系统兜底组
-    void refreshLocalTtsStatus().then(() => {
-      const st = localTtsStatus.value
-      const localVoices: Array<{ id: string; name: string; gender: string; style: string; group: string }> = []
-      if (st?.melo) localVoices.push({ id: 'local:melo', name: 'MeloTTS', gender: '女', style: '离线', group: 'local' })
-      if (st?.kokoro) {
+function loadAllVoices(refresh = false): Promise<void> {
+  if (voiceLoadTask) return voiceLoadTask
+  if (isVoicesLoaded.value && !refresh) return Promise.resolve()
+  voicesLoading.value = true
+  voicesError.value = ''
+  // Online voices are known up front. A slow device voice list or offline
+  // package check must not keep every voice behind a loading screen.
+  if (!isMobilePlatform.value) {
+    const existing = voiceCache.value.filter(voice => voice.group !== 'edge')
+    publishVoices([...EDGE_VOICES.map(voice => ({ ...voice, id: 'edge:' + voice.id, group: 'edge' })), ...existing], true)
+  }
+  const initialSelection = selectedVoiceName.value
+  voiceLoadTask = (async () => {
+    const systemTask = new Promise<SpeechSynthesisVoice[]>(resolve => {
+      const synth = window.speechSynthesis
+      if (!synth) { resolve([]); return }
+      const immediate = synth.getVoices()
+      if (immediate.length) { resolve(immediate); return }
+      const finish = () => {
+        clearTimeout(timer)
+        synth.removeEventListener('voiceschanged', finish)
+        resolve(synth.getVoices())
+      }
+      const timer = window.setTimeout(finish, 2000)
+      synth.addEventListener('voiceschanged', finish, { once: true })
+    }).then(all => {
+      if (readerDisposed) return
+      const zh = all.filter(voice => voice.lang.startsWith('zh'))
+      const seen = new Set<string>()
+      const voices = (zh.length ? zh : all).filter(voice => {
+        if (seen.has(voice.name)) return false
+        seen.add(voice.name)
+        return true
+      }).map(voice => ({
+        id: 'speech:' + voice.name, ...friendlyVoiceName(voice.name), style: '设备语音', group: 'speech',
+      }))
+      if (!voices.length && window.speechSynthesis) voices.push({ id: 'speech:default', name: '默认语音', gender: '', style: '设备语音', group: 'speech' })
+      publishVoices([...voiceCache.value.filter(voice => voice.group !== 'speech'), ...voices], selectedVoiceName.value === initialSelection)
+    })
+    const localTask = isMobilePlatform.value ? Promise.resolve() : refreshLocalTtsStatus().then(() => {
+      if (readerDisposed) return
+      const localVoices: typeof voiceCache.value = []
+      if (localTtsStatus.value?.melo) localVoices.push({ id: 'local:melo', name: 'MeloTTS', gender: '女', style: '离线', group: 'local' })
+      if (localTtsStatus.value?.kokoro) {
         for (const sid of [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]) {
           localVoices.push({ id: `local:kokoro:${sid}`, name: `Kokoro #${sid}`, gender: sid < 50 ? '女' : '男', style: '离线', group: 'local' })
         }
       }
-      const edgeVoices = EDGE_VOICES.map(v => ({ ...v, id: 'edge:' + v.id, group: 'edge' }))
-      voiceCache.value = [...edgeVoices, ...localVoices, ...speechVoices]
-      if (voiceCache.value.length === 0) {
-        voiceCache.value = [{ id: 'speech:default', name: '默认语音', gender: '', style: '', group: 'speech' }]
-      }
-      const saved = localStorage.getItem('reader-voice')
-      if (saved && voiceCache.value.some(v => v.id === saved)) {
-        selectedVoiceName.value = saved
-      } else {
-        selectedVoiceName.value = voiceCache.value[0]?.id || ''
-      }
+      publishVoices([...voiceCache.value.filter(voice => voice.group !== 'local'), ...localVoices], selectedVoiceName.value === initialSelection)
+    }).catch(error => { if (!readerDisposed) voicesError.value = error.message })
+    await Promise.allSettled([systemTask, localTask])
+    if (!readerDisposed) {
       isVoicesLoaded.value = true
-    })
-    return
-  }
-
-  // 恢复偏好或选默认
-  const saved = localStorage.getItem('reader-voice')
-  if (saved && voiceCache.value.some(v => v.id === saved)) {
-    selectedVoiceName.value = saved
-  } else {
-    selectedVoiceName.value = voiceCache.value[0]?.id || ''
-  }
-  isVoicesLoaded.value = true
+      if (!voiceCache.value.length) voicesError.value = '暂未发现可用音色，请检查设备语音后重试。'
+    }
+  })().finally(() => {
+    voicesLoading.value = false
+    voiceLoadTask = null
+  })
+  return voiceLoadTask
 }
 
 // ---- 判断当前语音属于哪个引擎 ----
@@ -1706,7 +1867,9 @@ function releaseCurrentAudio() {
     currentAudio.onended = null
     currentAudio.onerror = null
     currentAudio.pause()
-    if (currentAudio.src?.startsWith('blob:')) URL.revokeObjectURL(currentAudio.src)
+    if (currentAudio.src?.startsWith('blob:') && !Array.from(audioCache.values()).some(item => item.url === currentAudio?.src)) {
+      URL.revokeObjectURL(currentAudio.src)
+    }
     currentAudio.src = ''
     currentAudio = null
   }
@@ -1718,6 +1881,8 @@ function clearAudioCache() {
 }
 // 丢弃已离开播放窗口的旧缓存，控制内存占用
 function trimAudioCache(keepFrom: number) {
+  // 整章缓存要保留到停止或换章，段落跳转才不会重新合成。
+  if (chapterBuffer.value?.phase === 'complete') return
   for (const idx of Array.from(audioCache.keys())) {
     if (idx < keepFrom) {
       URL.revokeObjectURL(audioCache.get(idx)!.url)
@@ -1793,9 +1958,10 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
   }
 }
 
-// ---- 本章音频加载（新模型）：朗读前先合成整章入缓存，完成后自动开始播放 ----
-// 旧的"边播边逐段预取"流式模式已移除；失败段落播放时现场重试
-const chapterLoading = ref<{ total: number; done: number; failed: number; chapter: number } | null>(null)
+// ---- 本章音频加载：整章全部就绪后才开始播放 ----
+const chapterBuffer = ref<AudioBufferProgress | null>(null)
+const chapterLoading = computed(() => chapterBuffer.value?.phase === 'loading' ? chapterBuffer.value : null)
+let chapterLoadInFlight = false
 let chapterLoadGeneration = 0
 let chapterLoadAbort: AbortController | null = null
 
@@ -1803,55 +1969,82 @@ function cancelChapterLoad() {
   chapterLoadGeneration++
   chapterLoadAbort?.abort()
   chapterLoadAbort = null
-  chapterLoading.value = null
+  chapterLoadInFlight = false
+  chapterBuffer.value = null
+  chapterAudioRequests.clear()
 }
 
-/** 从 startIndex 起合成整章音频入缓存；返回 false 表示被取消。
- *  Edge 在线引擎 3 路并发（整章加载约 3-4 倍提速）；本地引擎 CPU 推理
+/** 合成全章音频入缓存；返回 false 表示被取消。
+ *  Edge 在线引擎 4 路并发；本地引擎 CPU 推理
  *  受物理核心限制，保持串行由服务端 FIFO 调度。 */
-async function loadChapterAudio(startIndex: number): Promise<boolean> {
+async function loadChapterAudio(): Promise<boolean> {
   const gen = ++chapterLoadGeneration
   const chapter = currentChapter.value
   chapterLoadAbort = new AbortController()
+  const chapterSignal = chapterLoadAbort.signal
+  chapterLoadInFlight = true
   const total = sentences.value.length
-  chapterLoading.value = { total, done: 0, failed: 0, chapter }
+  chapterBuffer.value = { total, done: 0, failed: 0, chapter, phase: 'loading' }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
   const voice = selectedVoiceName.value.replace('edge:', '')
   const timeout = isLocal ? 30000 : TTS_FETCH_TIMEOUT
 
-  // 构建待合成任务（跳过已缓存与空段）
+  // 构建全章任务；已缓存和空段跳过，重试时只补未成功的段落。
   const tasks: Array<{ index: number; text: string }> = []
-  for (let i = startIndex; i < total; i++) {
-    if (audioCache.has(i)) { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++; continue }
+  let skipped = 0
+  for (let i = 0; i < total; i++) {
+    if (audioCache.has(i)) { skipped++; continue }
     const text = sentences.value[i].replace(/<[^>]*>/g, ' ').trim()
-    if (!text) { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++; continue }
+    if (!text) { skipped++; continue }
     tasks.push({ index: i, text })
   }
+
+  if (tasks.length === 0) {
+    chapterLoadInFlight = false
+    chapterBuffer.value = { total, done: total, failed: 0, chapter, phase: 'complete' }
+    return true
+  }
+
+  chapterBuffer.value = { total, done: skipped, failed: 0, chapter, phase: 'loading' }
 
   const stillValid = () => gen === chapterLoadGeneration
     && currentChapter.value === chapter
     && !!chapterLoadAbort
     && !chapterLoadAbort.signal.aborted
-  const ok = await runSynthWorkers(tasks, {
-    voice, timeoutMs: timeout, signal: chapterLoadAbort.signal,
-    concurrency: isLocal ? 1 : 3,
+  const workerOptions = (batch: Array<{ index: number; text: string }>) => runSynthWorkers(batch, {
+    voice, timeoutMs: timeout, signal: chapterSignal,
+    inFlight: chapterAudioRequests,
+    concurrency: isLocal ? 1 : 4,
     stillValid,
-    onDone: () => { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.done++ },
-    onFail: () => { if (chapterLoading.value?.chapter === chapter) chapterLoading.value.failed++ },
+    onDone: () => {
+      if (gen !== chapterLoadGeneration || chapterBuffer.value?.chapter !== chapter) return
+      chapterBuffer.value.done++
+    },
+    onFail: () => {
+      if (gen === chapterLoadGeneration && chapterBuffer.value?.chapter === chapter) chapterBuffer.value.failed++
+    },
     onStore: (i, blob) => {
       if (!audioCache.has(i) && stillValid()) audioCache.set(i, { blob, url: URL.createObjectURL(blob) })
     },
   })
+
+  // 等待全章所有合成任务结束后再交给播放端。
+  const ok = await workerOptions(tasks)
   if (!ok || gen !== chapterLoadGeneration || currentChapter.value !== chapter) {
-    if (gen === chapterLoadGeneration && chapterLoading.value?.chapter === chapter) chapterLoading.value = null
+    if (gen === chapterLoadGeneration) chapterLoadInFlight = false
+    if (gen === chapterLoadGeneration && chapterBuffer.value?.chapter === chapter) chapterBuffer.value = null
     return false
   }
-  if (chapterLoading.value?.chapter === chapter) chapterLoading.value = null
+
+  chapterLoadInFlight = false
+  const failed = chapterBuffer.value?.chapter === chapter ? chapterBuffer.value.failed : 0
+  if (chapterBuffer.value?.chapter === chapter) chapterBuffer.value.phase = failed ? 'error' : 'complete'
+  if (!failed) maybePreloadNextChapter()
   return true
 }
 
-// ---- 并发合成工作池：Edge 3 路并发把整章加载提速 3-4 倍 ----
+// ---- 并发合成工作池 ----
 async function runSynthWorkers(
   tasks: Array<{ index: number; text: string }>,
   opts: {
@@ -1863,6 +2056,7 @@ async function runSynthWorkers(
     onDone: () => void
     onFail: () => void
     onStore: (index: number, blob: Blob) => void
+    inFlight?: Map<number, Promise<Blob>>
   }
 ): Promise<boolean> {
   let aborted = false
@@ -1871,8 +2065,10 @@ async function runSynthWorkers(
     while (!aborted && opts.stillValid()) {
       if (cursor >= tasks.length) return
       const task = tasks[cursor++]
+      const request = synthesizeViaEdge(task.text, opts.voice, opts.timeoutMs, opts.signal)
+      opts.inFlight?.set(task.index, request)
       try {
-        const blob = await synthesizeViaEdge(task.text, opts.voice, opts.timeoutMs, opts.signal)
+        const blob = await request
         if (aborted || !opts.stillValid()) return
         opts.onStore(task.index, blob)
         opts.onDone()
@@ -1880,6 +2076,8 @@ async function runSynthWorkers(
         if (aborted || err.name === 'AbortError' || !opts.stillValid()) { aborted = true; return }
         opts.onFail()
         console.warn(`[TTS] 批量合成第${task.index + 1}段失败（播放到该段时现场重试）:`, err.message)
+      } finally {
+        if (opts.inFlight?.get(task.index) === request) opts.inFlight.delete(task.index)
       }
     }
   }
@@ -1898,6 +2096,7 @@ const nextChapterCache = ref<{
   chapter: number
   entries: Map<number, { blob: Blob; url: string }>
   target: { map: Map<number, { blob: Blob; url: string }> }
+  complete: boolean
 } | null>(null)
 const nextPreloading = ref<{ total: number; done: number } | null>(null)
 let nextPreloadGeneration = 0
@@ -1914,7 +2113,7 @@ function cancelNextPreload() {
   }
 }
 
-const nextChapterReady = computed(() => nextChapterCache.value?.chapter === currentChapter.value + 1)
+const nextChapterReady = computed(() => nextChapterCache.value?.chapter === currentChapter.value + 1 && nextChapterCache.value.complete)
 
 // 章节切换时提升：若预载的正是新当前章，把缓存整体并入 audioCache（零合成等待开播）
 function promoteNextChapterCache() {
@@ -1933,7 +2132,7 @@ function promoteNextChapterCache() {
 function maybePreloadNextChapter() {
   if (isMobilePlatform.value) return
   if (selectedVoiceName.value.startsWith('speech:')) return   // 系统语音无合成概念
-  if (chapterLoading.value || nextPreloading.value) return    // 已有加载/预载任务
+  if (chapterLoadInFlight || nextPreloading.value) return     // 已有加载/预载任务
   if (nextChapterCache.value) return                          // 已预载过下一章
   if (!book.value) return
   const next = currentChapter.value + 1
@@ -1961,7 +2160,7 @@ async function startNextChapterPreload(chapter: number) {
   const entries = new Map<number, { blob: Blob; url: string }>()
   // worker 通过 target.map 写入；提升时 target.map 切到 audioCache，在飞结果随之进入当前播放缓存
   const target = { map: entries }
-  nextChapterCache.value = { chapter, entries, target }
+  nextChapterCache.value = { chapter, entries, target, complete: false }
   nextPreloading.value = { total: tasks.length, done: 0 }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
@@ -1972,7 +2171,7 @@ async function startNextChapterPreload(chapter: number) {
     voice,
     timeoutMs: timeout,
     signal: abort.signal,
-    concurrency: isLocal ? 1 : 3,
+    concurrency: isLocal ? 1 : 4,
     stillValid: () => gen === nextPreloadGeneration && !abort.signal.aborted,
     onDone: () => { if (nextPreloading.value) nextPreloading.value.done++ },
     onFail: () => { console.warn(`[TTS] 下一章预载部分段落失败，保留已缓存部分`) },
@@ -1985,8 +2184,10 @@ async function startNextChapterPreload(chapter: number) {
   if (gen !== nextPreloadGeneration) return
   nextPreloading.value = null
   nextPreloadAbort = null
+  const complete = entries.size === tasks.length
+  if (nextChapterCache.value?.chapter === chapter) nextChapterCache.value.complete = complete
   const title = book.value?.content?.[chapter]?.title || `第 ${chapter + 1} 章`
-  showTtsToast(`下一章「${title}」已预载 ✓`, 3000)
+  showTtsToast(complete ? `下一章「${title}」音频已就绪` : `下一章「${title}」已准备部分音频`, 3000)
   // 若本次预载已经随自动跳章提升，启动下一章预载链
   if (currentChapter.value === chapter && !nextChapterCache.value) maybePreloadNextChapter()
 }
@@ -2000,19 +2201,31 @@ async function playEdgeSentence(index: number) {
   if (!text) { advanceToNext(index); return }
 
   releaseCurrentAudio()
+  playbackPhase.value = 'buffering'
+  isReadAloudPlaying.value = false
+  currentSentenceIndex.value = index
 
   // 优先用缓存命中；否则现场合成
   let url: string
+  let chapterCachedUrl = false
   const cached = audioCache.get(index)
   if (cached) {
     url = cached.url
-    audioCache.delete(index) // 用完移出缓存，由后续 onended 释放 URL
+    chapterCachedUrl = true
   } else {
     try {
       const voice = selectedVoiceName.value.replace('edge:', '')
-      const blob = await synthesizeViaEdge(text, voice)
+      // Playback can catch up with preloading, especially with a serial local
+      // engine. Wait for that paragraph's existing job instead of queuing it twice.
+      const blob = await (chapterAudioRequests.get(index) || synthesizeViaEdge(text, voice))
       if (gen !== ttsGeneration) return
-      url = URL.createObjectURL(blob)
+      const prepared = audioCache.get(index)
+      if (prepared) {
+        url = prepared.url
+        chapterCachedUrl = true
+      } else {
+        url = URL.createObjectURL(blob)
+      }
     } catch (err: any) {
       if (err.name === 'AbortError') return
       if (gen !== ttsGeneration) return
@@ -2024,11 +2237,11 @@ async function playEdgeSentence(index: number) {
   }
 
   if (gen !== ttsGeneration) {
-    URL.revokeObjectURL(url)
+    if (!chapterCachedUrl) URL.revokeObjectURL(url)
     return
   }
 
-  // 播放当前句；整章已在朗读前加载完毕，此处仅做已播段落的内存回收
+  // 当前段开始前，回收已经离开的播放窗口。
   trimAudioCache(index)
 
   const audio = new Audio(url)
@@ -2037,19 +2250,21 @@ async function playEdgeSentence(index: number) {
   audio.onplay = () => {
     if (gen !== ttsGeneration) return
     isReadAloudPlaying.value = true
+    playbackPhase.value = 'playing'
+    playbackError.value = ''
     ttsState = 'playing'
     currentSentenceIndex.value = index
     scrollToSentence(index)
   }
   audio.onended = () => {
     if (gen !== ttsGeneration) return
-    URL.revokeObjectURL(url)
+    if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     advanceToNext(index)
   }
   audio.onerror = () => {
     if (gen !== ttsGeneration) return
-    URL.revokeObjectURL(url)
+    if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     console.warn(`[TTS] 第${index}句音频播放失败`)
     handleEdgeError(index)
@@ -2057,7 +2272,7 @@ async function playEdgeSentence(index: number) {
 
   audio.play().catch(() => {
     if (gen !== ttsGeneration) return
-    URL.revokeObjectURL(url)
+    if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     handleEdgeError(index)
   })
@@ -2066,13 +2281,14 @@ async function playEdgeSentence(index: number) {
 // ---- Edge/本地 TTS 错误处理：重试 1 次 → 第 3 层兜底（系统语音）或跳过 ----
 function handleEdgeError(index: number) {
   isSpeechError.value = true
+  playbackPhase.value = 'retrying'
+  isReadAloudPlaying.value = false
   const tries = (retryMap.get(index) || 0) + 1
   retryMap.set(index, tries)
 
   if (tries <= TTS_RETRY_BEFORE_SKIP) {
     const delay = Math.min(500 * Math.pow(2, tries - 1), 2000)
     const gen = ttsGeneration
-    showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
     setTimeout(() => {
       if (gen !== ttsGeneration) return
       isSpeechError.value = false
@@ -2092,6 +2308,8 @@ function handleEdgeError(index: number) {
       isSpeechError.value = false
       // 清空在飞的 Edge 预取，转用系统语音继续当前句
       clearAudioCache()
+      cancelChapterLoad()
+      cancelNextPreload()
       ttsGeneration++
       ttsAbort?.abort()
       ttsAbort = null
@@ -2116,16 +2334,25 @@ function stopSpeechSynthesis() {
 }
 
 
-async function playSpeechSentence(index: number, useDefaultVoice = false) {
+async function playSpeechSentence(index: number, useDefaultVoice = defaultSpeechVoice.value) {
   const gen = ttsGeneration
   if (gen !== ttsGeneration) return
   if (index >= sentences.value.length) { tryNextChapter(); return }
 
   const text = sentences.value[index].replace(/<[^>]*>/g, ' ').trim()
   if (!text) { advanceToNext(index); return }
+  playbackPhase.value = 'buffering'
+  currentSentenceIndex.value = index
+  if (!window.speechSynthesis) {
+    stopReadAloud()
+    playbackPhase.value = 'error'
+    playbackError.value = '当前设备没有可用的系统语音，请选择其他音色。'
+    return
+  }
 
   // 取消正在播放的语音
   window.speechSynthesis.cancel()
+  defaultSpeechVoice.value = useDefaultVoice
 
   const utterance = new SpeechSynthesisUtterance(text)
   utterance.lang = 'zh-CN'
@@ -2150,6 +2377,8 @@ async function playSpeechSentence(index: number, useDefaultVoice = false) {
   utterance.onstart = () => {
     if (gen !== ttsGeneration) return
     isReadAloudPlaying.value = true
+    playbackPhase.value = 'playing'
+    playbackError.value = ''
     ttsState = 'playing'
     currentSentenceIndex.value = index
     scrollToSentence(index)
@@ -2172,24 +2401,25 @@ async function playSpeechSentence(index: number, useDefaultVoice = false) {
 // ---- SpeechSynthesis 错误处理（per-index，与 Edge 引擎一致） ----
 function handleSpeechError(index: number) {
   isSpeechError.value = true
+  playbackPhase.value = 'retrying'
+  isReadAloudPlaying.value = false
   const tries = (retryMap.get(index) || 0) + 1
   retryMap.set(index, tries)
 
   if (tries <= TTS_RETRY_BEFORE_SKIP) {
     const delay = Math.min(500 * Math.pow(2, tries - 1), 2000)
     const gen = ttsGeneration
-    showTtsToast(`朗读异常，${delay/1000}s 后重试...`, 2000)
-    // 第 2 次重试改用浏览器默认语音（Windows 部分系统音色是"幽灵音色"，选了也发不出声）
+    // 唯一一次重试就换默认语音，并在本次会话中继续使用它。
     setTimeout(() => {
       if (gen !== ttsGeneration) return
       isSpeechError.value = false
-      playSpeechSentence(index, tries >= 2)
+      playSpeechSentence(index, true)
     }, delay)
   } else {
     retryMap.delete(index)
-    showTtsToast(`第${index + 1}句朗读失败，已跳过`, 2500)
-    isSpeechError.value = false
-    advanceToNext(index)
+    stopReadAloud()
+    playbackPhase.value = 'error'
+    playbackError.value = '这个声音暂时无法播放，请重新尝试或换一个音色。'
   }
 }
 
@@ -2198,7 +2428,7 @@ function advanceToNext(currentIdx: number) {
   if (currentIdx < sentences.value.length - 1) {
     const next = currentIdx + 1
     if (ttsEngine.value === 'edge') {
-      // 整章已在朗读前加载完毕，直接顺序播放缓存
+      // 优先播放缓存，尚未就绪的段落现场准备。
       playEdgeSentence(next)
     } else {
       playSpeechSentence(next)
@@ -2247,36 +2477,44 @@ function tryNextChapter() {
 }
 
 // ---- 生命周期 ----
-function stopReadAloud(keepNextCache = false) {
+function stopReadAloud(keepNextCache = false, keepAudioCache = false) {
   ttsGeneration++
   ttsAbort?.abort()
   ttsAbort = null
   releaseCurrentAudio()
-  clearAudioCache()
+  if (!keepAudioCache) clearAudioCache()
   retryMap.clear()
   cancelChapterLoad()
   if (!keepNextCache) cancelNextPreload()
   cancelPendingChapterAdvance()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
+  defaultSpeechVoice.value = false
   isReadAloudPlaying.value = false
   isSpeechError.value = false
+  playbackPhase.value = 'idle'
+  playbackError.value = ''
   ttsState = 'idle'
   pendingReadAloudGeneration = null
 }
 
 async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
+  const retryingChapter = chapterBuffer.value?.phase === 'error'
   // keepNextCache=true：下一章预载缓存需要存活，紧随其后的 promote 会并入新章
-  stopReadAloud(true)
+  stopReadAloud(true, retryingChapter)
   const gen = ttsGeneration
   pendingReadAloudGeneration = gen
+  playbackPhase.value = 'starting'
+  currentSentenceIndex.value = startIndex
   promoteNextChapterCache()
 
-  if (!skipVoiceLoad) {
+  if (!skipVoiceLoad && !voiceCache.value.length) {
     await loadAllVoices()
     if (gen !== ttsGeneration) return
     if (voiceCache.value.length === 0) {
       pendingReadAloudGeneration = null
+      playbackPhase.value = 'error'
+      playbackError.value = '未找到可用音色，请刷新音色后重试。'
       showTtsToast('未找到可用音色')
       return
     }
@@ -2286,25 +2524,32 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
   // 系统语音（移动端/用户直选）：无合成概念，直接播放
   if (ttsEngine.value === 'speech') {
     pendingReadAloudGeneration = null
-    showTtsToast('开始朗读', 1500)
     playSpeechSentence(startIndex)
     return
   }
 
   // 在线/本地引擎：先加载本章音频（有下一章预载缓存则直接提升命中），完成后自动开始
   const total = sentences.value.length
-  const fullyCached = total > 0 && sentences.value.every((_, i) => audioCache.has(i))
+  const fullyCached = total > 0 && sentences.value.every((text, i) => !text.replace(/<[^>]*>/g, ' ').trim() || audioCache.has(i))
+  if (fullyCached) chapterBuffer.value = { total, done: total, failed: 0, chapter: currentChapter.value, phase: 'complete' }
   if (!fullyCached) {
-    const ok = await loadChapterAudio(startIndex)
+    const ok = await loadChapterAudio()
     if (gen !== ttsGeneration) return
     if (!ok) { pendingReadAloudGeneration = null; return } // 用户取消或已切换
+    const failed = chapterBuffer.value?.failed || 0
+    if (failed) {
+      pendingReadAloudGeneration = null
+      playbackPhase.value = 'error'
+      playbackError.value = `本章有 ${failed} 段音频未能加载，已就绪部分已保留；点击“重试”补齐后再播放。`
+      ttsState = 'idle'
+      return
+    }
   }
 
   if (gen !== ttsGeneration) return
   pendingReadAloudGeneration = null
   ttsAbort = new AbortController()
   startProxyHealthCheck()
-  showTtsToast('开始朗读', 1500)
   playEdgeSentence(startIndex)
   // 本章一开始朗读，立刻预载下一章（面板可见进度）
   maybePreloadNextChapter()
@@ -2312,6 +2557,7 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
 
 function pauseReadAloud() {
   ttsState = 'paused'
+  playbackPhase.value = 'paused'
   isReadAloudPlaying.value = false
   if (ttsEngine.value === 'edge') {
     if (currentAudio && !currentAudio.paused) currentAudio.pause()
@@ -2322,6 +2568,7 @@ function pauseReadAloud() {
 
 function resumeReadAloud() {
   const idx = currentSentenceIndex.value
+  playbackPhase.value = 'buffering'
   if (ttsEngine.value === 'edge') {
     if (currentAudio && currentAudio.paused) {
       currentAudio.play().catch(() => { playEdgeSentence(idx) })
@@ -2330,6 +2577,11 @@ function resumeReadAloud() {
     }
   } else {
     window.speechSynthesis?.resume()
+    if (window.speechSynthesis?.speaking) {
+      ttsState = 'playing'
+      playbackPhase.value = 'playing'
+      isReadAloudPlaying.value = true
+    }
     // 如果 resume 不生效（部分浏览器），重新播放
     if (!window.speechSynthesis?.speaking) {
       playSpeechSentence(idx)
@@ -2391,11 +2643,12 @@ function onParagraphClick(idx: number, e: MouseEvent) {
 
 // 音色切换
 function onVoiceChange() {
-  try { localStorage.setItem('reader-voice', selectedVoiceName.value) } catch {}
+  try { localStorage.setItem(profileStorageKey('reader-voice'), selectedVoiceName.value) } catch {}
   forceSpeechFallback.value = false // 用户主动换音色 = 想重试在线链路
   lastEngineNotified = ''
   const pendingStart = pendingReadAloudGeneration === ttsGeneration
     || !!chapterLoading.value
+    || chapterBuffer.value?.phase === 'error'
   const active = ttsState !== 'idle'
   if (active || pendingStart) {
     const idx = currentSentenceIndex.value
@@ -2409,9 +2662,10 @@ function onVoiceChange() {
 // 测试当前音色
 // 语速调整
 function updateSettings() {
-  try { localStorage.setItem('reader-speech-rate', String(speechRate.value)) } catch {}
+  try { localStorage.setItem(profileStorageKey('reader-speech-rate'), String(speechRate.value)) } catch {}
   const pendingStart = pendingReadAloudGeneration === ttsGeneration
     || !!chapterLoading.value
+    || chapterBuffer.value?.phase === 'error'
   const active = ttsState !== 'idle'
   if (active || pendingStart) {
     const idx = currentSentenceIndex.value
@@ -2660,19 +2914,20 @@ function handleMouseMove(e: MouseEvent) {
 
 onMounted(async () => {
   startClock()
-  startReadingTimeTracker()
   document.addEventListener('mousemove', handleMouseMove)
-  try { const s = localStorage.getItem('reader-sidebar-width'); if (s) { const n = parseInt(s, 10); if (!Number.isNaN(n)) sidebarWidth.value = Math.max(minW, Math.min(maxW, n)) } } catch {}
+  try { const s = localStorage.getItem(profileStorageKey('reader-sidebar-width')); if (s) { const n = parseInt(s, 10); if (!Number.isNaN(n)) sidebarWidth.value = Math.max(minW, Math.min(maxW, n)) } } catch {}
   
   // 加载语音设置
   try {
-    const rate = localStorage.getItem('reader-speech-rate')
+    const rate = localStorage.getItem(profileStorageKey('reader-speech-rate'))
     if (rate) speechRate.value = parseFloat(rate)
   } catch {}
   
   loadAllVoices()
   await loadShelf()
+  if (readerDisposed) return
   await loadBook(bookId.value)
+  if (readerDisposed) return
   document.addEventListener('fullscreenchange', onFs)
   document.addEventListener('keydown', handlePageKeydown)
 })
@@ -2693,23 +2948,7 @@ watch(currentChapter, async () => {
   // 自动跳章场景的缓存由 startReadAloud 里的 promoteNextChapterCache 提升并入
   if (!autoAdvancing) cancelNextPreload()
 
-  // 保存阅读进度
-  if (bookId.value && book.value) {
-    try {
-      const chapter = book.value.content[currentChapter.value]
-      await StorageService.saveProgress({
-        bookId: bookId.value,
-        chapterId: chapter?.id || String(currentChapter.value),
-        position: 0,
-        percentage: book.value.content.length > 0
-          ? (currentChapter.value / book.value.content.length) * 100
-          : 0,
-        updatedAt: Date.now()
-      })
-    } catch (e) {
-      console.error('[Reader] 章节进度保存失败:', e)
-    }
-  }
+  schedulePositionSave()
 
   // 自动跳章时不停止朗读（由 utterance.onend 继续下一章）
   if (!autoAdvancing && isReadAloudPlaying.value) {
@@ -2737,14 +2976,43 @@ function onTocClick(idx: number) {
   }
 }
 
-watch([() => readerStore.readerMode, () => readerStore.fontSize, () => currentChapter.value], () => {
+watch(() => readerStore.readerMode, async (mode, previousMode) => {
+  if (!book.value || !pageModeAvailable.value) return
+  // Capture before Vue removes the previous mode's DOM.
+  const anchor = captureTextAnchor(previousMode)
+  const generation = bookLoadGeneration
+  const chapter = currentChapter.value
+  changingReaderMode = true
+  clearTimeout(positionSaveTimer)
+  await nextTick()
+  if (readerDisposed || generation !== bookLoadGeneration || chapter !== currentChapter.value || mode !== readerStore.readerMode) {
+    changingReaderMode = false
+    return
+  }
+  if (mode === 'page') recalcPages()
+  restoreTextAnchor(anchor, mode)
+  await nextTick()
+  changingReaderMode = false
+  schedulePositionSave()
+}, { flush: 'pre' })
+
+watch([
+  () => readerStore.fontSize,
+  () => readerStore.fontFamily,
+  () => readerStore.fontWeight,
+  () => readerStore.lineHeight,
+  () => currentChapter.value,
+], () => {
   if (readerStore.readerMode === 'page' && pageModeAvailable.value) {
     const v = ++recalcVersion
+    const openAtEnd = chapterEndTarget === currentChapter.value
+    chapterEndTarget = null
     nextTick(() => {
       if (v !== recalcVersion) return
       recalcPages()
-      // 模式切换后，根据当前朗读句/阅读位置定位页码
-      if (currentSentenceIndex.value > 0 && sentenceToPage.has(currentSentenceIndex.value)) {
+      if (openAtEnd) pageNum.value = totalPageNum.value
+      // 仅在朗读时跟随朗读位置，避免旧句子索引覆盖手动阅读位置。
+      else if (isTtsActive.value && sentenceToPage.has(currentSentenceIndex.value)) {
         pageNum.value = sentenceToPage.get(currentSentenceIndex.value)!
       }
     })
@@ -2761,17 +3029,14 @@ watch(() => bookFormat.value, (fmt) => {
   }
 })
 
+watch(pageNum, schedulePositionSave)
+
 let resizeObserver: ResizeObserver | null = null
 let recalcDebounceTimer: number | undefined
 onMounted(() => {
-  resizeObserver = new ResizeObserver(() => {
-    if (readerStore.readerMode === 'page' && pageModeAvailable.value) {
-      if (recalcDebounceTimer) clearTimeout(recalcDebounceTimer)
-      recalcDebounceTimer = window.setTimeout(recalcPages, 100)
-    }
-  })
-  const vp = document.querySelector('.page-viewport') as HTMLElement
-  if (vp) resizeObserver.observe(vp)
+  resizeObserver = new ResizeObserver(queuePageRecalculation)
+  // The main region also exists in scroll mode, before the page viewport mounts.
+  if (mainRef.value) resizeObserver.observe(mainRef.value)
   // 初始进入翻页模式时重算分页
   if (readerStore.readerMode === 'page' && pageModeAvailable.value) {
     const v = ++recalcVersion
@@ -2779,9 +3044,12 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  if (gpuStatusTimer) clearTimeout(gpuStatusTimer)
+  readerDisposed = true
+  recalcVersion++
   resizeObserver?.disconnect()
+  if (recalcDebounceTimer) clearTimeout(recalcDebounceTimer)
   if (timeTimer) clearInterval(timeTimer)
-  if (readingTimeTimer) clearInterval(readingTimeTimer)
   if (fullNavTimer) clearTimeout(fullNavTimer)
   if (nextChapterTimer) { clearTimeout(nextChapterTimer); nextChapterTimer = null }
   if (ttsToastTimer) { clearTimeout(ttsToastTimer); ttsToastTimer = null }
@@ -2790,7 +3058,9 @@ onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', onFs)
   document.removeEventListener('keydown', handlePageKeydown)
   stopReadAloud()
-  stopReadingTimeTracker()
+  void savePosition()
+  progressReady = false
+  bookLoadGeneration++
   // 释放封面 blob URL，防止内存泄漏
   for (const url of coverUrlCache.values()) {
     URL.revokeObjectURL(url)
@@ -2986,11 +3256,11 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 40px;
-  padding: 24px 64px 80px 64px;
+  padding: 64px 64px 80px 64px;
   box-sizing: border-box;
   overflow: hidden;
   align-items: start;
-  align-content: center;
+  align-content: start;
   justify-items: stretch;
 }
 .page-col-left,
@@ -2998,14 +3268,19 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow: hidden;
 }
-.page-col-left p,
-.page-col-right p {
+.page-paragraph {
+  display: flow-root;
   margin: 0 0 0.8em 0;
 }
-.page-viewport p {
-  margin: 0 0 0.8em 0;
-  break-inside: avoid;
-  page-break-inside: avoid;
+.page-paragraph :deep(p) {
+  margin: 0;
+}
+.page-paragraph :deep(img),
+.page-paragraph :deep(svg) {
+  display: block;
+  max-width: 100%;
+  max-height: calc(var(--page-content-height) - 0.8em);
+  object-fit: contain;
 }
 .page-indicator-bar {
   position: absolute;
@@ -3094,8 +3369,8 @@ onBeforeUnmount(() => {
 }
 /* —— 翻页模式：两侧圆形玻璃导航按钮 —— */
 .nav-circle {
-  width: 64px;
-  height: 64px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   /* 用略不透明的渐变模拟磨砂玻璃，去掉 backdrop-filter 以避免点击时重模糊造成的卡顿 */
   background: linear-gradient(145deg, rgba(255,255,255,0.96) 0%, rgba(236,240,246,0.92) 100%);
@@ -3139,13 +3414,14 @@ onBeforeUnmount(() => {
   top: 50%;
   transform: translateY(-50%);
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 10px;
   z-index: 9;
   pointer-events: none;
 }
-.page-nav-left-group { left: 32px; }
-.page-nav-right-group { right: 32px; }
+.page-nav-left-group { left: 8px; flex-direction: column-reverse; }
+.page-nav-right-group { right: 8px; }
 .page-nav-left-group > *,
 .page-nav-right-group > * { pointer-events: auto; }
 .reader-content { max-width: 720px; margin: 0 auto; padding: 16px 20px 100px; }
@@ -4022,6 +4298,12 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   white-space: nowrap;
 }
+.reader-view .bottom-panel.readAloud {
+  width: min(94vw, 410px);
+  max-height: min(76vh, 690px, calc(100dvh - 112px));
+  background: var(--qr-surface-solid);
+}
+.bottom-panel.readAloud .bottom-panel-bd { padding: 16px; }
 .close-btn {
   width: 32px; height: 32px;
   border: none;
@@ -4062,176 +4344,6 @@ onBeforeUnmount(() => {
 .panel-card.card-danger { border-color: rgba(239,68,68,0.15); }
 
 /* ===== 朗读面板 - 水平紧凑布局 ===== */
-.read-aloud-panel { display: flex; flex-direction: column; gap: 8px; }
-
-/* 播放主控卡 — 现代净白风，去伪饰 */
-.ra-hero-card {
-  padding: 16px 14px 14px;
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(59, 130, 246, 0.08);
-  border-radius: 16px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  position: relative;
-  transition: border-color 0.3s ease, box-shadow 0.3s ease;
-}
-.ra-hero-card.is-playing {
-  background: rgba(255, 255, 255, 0.85);
-  border-color: rgba(59, 130, 246, 0.18);
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.06);
-}
-.ra-hero-card.is-error {
-  background: rgba(255, 252, 250, 0.78);
-  border-color: rgba(239, 68, 68, 0.12);
-}
-
-.ra-hero-top { display: flex; justify-content: center; margin-bottom: 12px; position: relative; }
-.ra-status-pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 10px; border-radius: 999px;
-  background: rgba(100, 116, 139, 0.06);
-  font-size: 11px; color: #64748b; font-weight: 500;
-  letter-spacing: 0.02em;
-}
-.is-playing .ra-status-pill {
-  background: rgba(59, 130, 246, 0.08);
-  color: #2563eb;
-}
-.is-error .ra-status-pill { color: #ef4444; background: rgba(239, 68, 68, 0.06); }
-.ra-status-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; flex-shrink: 0;
-}
-.is-playing .ra-status-dot {
-  background: #3b82f6; box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.5);
-  animation: ra-pulse 1.6s ease-out infinite;
-}
-.is-error .ra-status-dot { background: #ef4444; }
-
-/* 播放按钮 — 克制扁平蓝 + 微阴影 */
-.ra-hero-play { display: flex; align-items: center; justify-content: center; gap: 0; position: relative; }
-.ra-play-btn {
-  width: 48px; height: 48px; border-radius: 50%; border: none;
-  background: #3b82f6;
-  color: #fff; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.25);
-  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s ease;
-}
-.ra-play-btn:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.32); }
-.ra-play-btn:active { transform: scale(0.96); box-shadow: 0 1px 4px rgba(59, 130, 246, 0.2); }
-.ra-play-btn:disabled { background: #cbd5e1; box-shadow: none; cursor: not-allowed; }
-
-.is-playing .ra-play-btn {
-  background: #2563eb;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
-  animation: ra-btn-pulse 2.5s ease-in-out infinite;
-}
-.is-playing .ra-play-btn:hover {
-  background: #1d4ed8;
-  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.4);
-}
-
-.is-error .ra-play-btn {
-  background: #ef4444;
-  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.25);
-}
-
-/* 声波条 — 极弱化，避免与按钮竞争 */
-.ra-wave { display: flex; align-items: flex-end; gap: 2px; height: 18px; opacity: 0.6; margin-left: 12px; }
-.ra-wave span {
-  display: block; width: 2px; border-radius: 1px;
-  background: rgba(59, 130, 246, 0.6);
-  animation: ra-wave-bar 1.2s ease-in-out infinite;
-}
-.ra-wave span:nth-child(1) { height: 35%; animation-delay: 0s; }
-.ra-wave span:nth-child(2) { height: 65%; animation-delay: 0.12s; }
-.ra-wave span:nth-child(3) { height: 90%; animation-delay: 0.24s; }
-.ra-wave span:nth-child(4) { height: 55%; animation-delay: 0.36s; }
-.ra-wave span:nth-child(5) { height: 30%; animation-delay: 0.48s; }
-
-.ra-hero-hint { text-align: center; margin-top: 8px; font-size: 11px; color: #94a3b8; letter-spacing: 0.02em; }
-
-/* 整章预载 */
-.ra-preload-row { display: flex; justify-content: center; align-items: center; margin-top: 8px; }
-.ra-preload-btn {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 5px 14px; border: 1.5px dashed #93c5fd; border-radius: 999px;
-  background: rgba(59,130,246,0.04); cursor: pointer;
-  font-size: 12px; font-weight: 500; color: #3b82f6; font-family: inherit;
-  transition: all 0.2s;
-}
-.ra-preload-btn:hover:not(:disabled) { background: rgba(59,130,246,0.1); border-color: #3b82f6; }
-.ra-preload-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.ra-preload-hint { font-size: 10px; color: #94a3b8; }
-.ra-preload-progress { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 4px; }
-.ra-preload-bar { flex: 1; height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; }
-.ra-preload-fill { height: 100%; background: linear-gradient(90deg, #60a5fa, #3b82f6); border-radius: 3px; transition: width 0.3s; }
-.ra-preload-text { font-size: 11px; color: #64748b; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ra-preload-cancel { border: none; background: transparent; color: #94a3b8; cursor: pointer; font-size: 11px; font-family: inherit; }
-.ra-preload-cancel:hover { color: #64748b; }
-.ra-preload-ready { color: #22c55e; font-weight: 500; }
-
-/* 音色胶囊按钮网格 */
-.ra-voice-grid {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;
-}
-@media (max-width: 380px) {
-  .ra-voice-grid { grid-template-columns: 1fr; }
-}
-/* 音色分组标签 */
-.ra-voice-group-label {
-  font-size: 10px; font-weight: 600; color: #94a3b8;
-  letter-spacing: 0.08em; margin-top: 4px;
-}
-/* 本地语音包下载 */
-.ra-local-download { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.ra-local-hint {
-  font-size: 10px; color: #94a3b8; line-height: 1.5; margin-top: 4px;
-}
-.ra-download-btn {
-  padding: 8px 10px; border: 1.5px dashed #93c5fd; border-radius: 10px;
-  background: rgba(59,130,246,0.04); cursor: pointer;
-  font-size: 12px; font-weight: 500; color: #3b82f6; font-family: inherit;
-  transition: all 0.2s;
-}
-.ra-download-btn:hover:not(:disabled) { background: rgba(59,130,246,0.1); border-color: #3b82f6; }
-.ra-download-btn:disabled { opacity: 0.6; cursor: wait; }
-.ra-voice-chip {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 9px; border-radius: 10px;
-  border: 1.5px solid #e8edf3; background: rgba(255,255,255,0.7);
-  cursor: pointer; transition: all 0.2s; text-align: left;
-  font-family: inherit;
-}
-.ra-voice-chip:hover { border-color: #93c5fd; background: rgba(59,130,246,0.05); transform: translateY(-1px); }
-.ra-voice-chip.active {
-  border-color: #3b82f6;
-  background: linear-gradient(135deg, rgba(59,130,246,0.1), rgba(99,102,241,0.06));
-  box-shadow: 0 3px 10px rgba(59,130,246,0.15);
-}
-.ra-voice-avatar {
-  width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 600; color: #fff;
-}
-.ra-voice-avatar.f { background: linear-gradient(135deg, #f472b6, #ec4899); }
-.ra-voice-avatar.m { background: linear-gradient(135deg, #38bdf8, #0ea5e9); }
-.ra-voice-info { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.ra-voice-name { font-size: 12px; font-weight: 600; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ra-voice-chip.active .ra-voice-name { color: #2563eb; }
-.ra-voice-style { font-size: 10px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* 语速行 */
-.ra-rate-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 0 2px; }
-.ra-rate-row input[type="range"] { flex: 1; height: 4px; -webkit-appearance: none; background: #e2e8f0; border-radius: 2px; outline: none; }
-.ra-rate-row input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
-  background: linear-gradient(135deg, #60a5fa, #3b82f6);
-  box-shadow: 0 2px 6px rgba(59,130,246,0.4); cursor: pointer; transition: transform 0.15s;
-}
-.ra-rate-row input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.2); }
-.ra-rate-row .setting-value { min-width: 36px; text-align: center; font-size: 13px; font-weight: 600; color: #3b82f6; font-variant-numeric: tabular-nums; }
 
 /* ===== 书架面板 ===== */
 .shelf-panel { min-height: 120px; }
@@ -4548,7 +4660,7 @@ onBeforeUnmount(() => {
 
 /* 段落高亮 - 朗读追踪 */
 .reader-content p.read-aloud-active,
-.reader-page-mode p.read-aloud-active {
+.reader-page-mode .page-paragraph.read-aloud-active {
   background: rgba(24,144,255,0.12);
   border-left: 3px solid #1890ff;
   padding-left: 12px;
@@ -4559,18 +4671,25 @@ onBeforeUnmount(() => {
 
 /* 朗读期间段落可点击提示 */
 .reader-content p.clickable-during-tts,
-.reader-page-mode p.clickable-during-tts {
+.reader-page-mode .page-paragraph.clickable-during-tts {
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 .reader-content p.clickable-during-tts:hover:not(.read-aloud-active),
-.reader-page-mode p.clickable-during-tts:hover:not(.read-aloud-active) {
+.reader-page-mode .page-paragraph.clickable-during-tts:hover:not(.read-aloud-active) {
   background: rgba(24,144,255,0.06);
   border-left: 2px solid rgba(24,144,255,0.4);
   padding-left: 13px;
 }
+/* Highlighting must not change a measured page's line wrapping. */
+.reader-page-mode .page-paragraph.read-aloud-active,
+.reader-page-mode .page-paragraph.clickable-during-tts:hover:not(.read-aloud-active) {
+  border-left: 0;
+  padding-left: 0;
+  box-shadow: inset 3px 0 0 rgba(24,144,255,0.6);
+}
 .theme-dark .reader-content p.read-aloud-active,
-.theme-dark .reader-page-mode p.read-aloud-active {
+.theme-dark .reader-page-mode .page-paragraph.read-aloud-active {
   background: rgba(24,144,255,0.2);
   border-left-color: #40a9ff;
   box-shadow: inset 0 0 0 1px rgba(64,169,255,0.1);
@@ -4830,157 +4949,6 @@ onBeforeUnmount(() => {
   color: #fff;
 }
 
-/* 朗读面板 - 星空适配（现代暗色） */
-.theme-dark .ra-hero-card {
-  background: rgba(10, 14, 30, 0.66);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-color: rgba(80, 130, 220, 0.12);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-}
-.theme-dark .ra-hero-card.is-playing {
-  background: rgba(10, 14, 30, 0.78);
-  border-color: rgba(80, 130, 220, 0.22);
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.08);
-}
-.theme-dark .ra-hero-card.is-error {
-  background: rgba(30, 12, 14, 0.7);
-  border-color: rgba(239, 68, 68, 0.14);
-}
-.theme-dark .ra-status-pill {
-  background: rgba(60, 100, 200, 0.06);
-  color: #8ea4c4;
-}
-.theme-dark .is-playing .ra-status-pill {
-  color: #7ca3f5;
-  background: rgba(59, 130, 246, 0.08);
-}
-.theme-dark .ra-hero-hint { color: #5e7294; }
-.theme-dark .ra-preload-btn { border-color: rgba(96,165,250,0.4); color: #60a5fa; background: rgba(96,165,250,0.06); }
-.theme-dark .ra-preload-bar { background: rgba(255,255,255,0.12); }
-.theme-dark .ra-preload-text { color: #8ea0bd; }
-.theme-dark .ra-preload-ready { color: #4ade80; }
-.theme-dark .ra-voice-chip {
-  background: rgba(60, 100, 200, 0.04);
-  border-color: rgba(60, 100, 200, 0.08);
-}
-.theme-dark .ra-voice-chip:hover {
-  background: rgba(80, 130, 230, 0.08);
-  border-color: rgba(80, 130, 230, 0.2);
-}
-.theme-dark .ra-voice-chip.active {
-  background: rgba(59, 130, 246, 0.1);
-  border-color: rgba(80, 130, 230, 0.28);
-}
-.theme-dark .ra-voice-name { color: #c8daf8; }
-.theme-dark .ra-voice-style { color: #5e7294; }
-.theme-dark .ra-voice-group-label { color: #64748b; }
-.theme-dark .ra-download-btn { border-color: rgba(96,165,250,0.4); color: #60a5fa; background: rgba(96,165,250,0.06); }
-.theme-dark .ra-voice-chip.active .ra-voice-name { color: #93c5fd; }
-.theme-dark .ra-rate-row input[type="range"] { background: rgba(60, 100, 200, 0.1); }
-.theme-dark .ra-rate-row input[type="range"]::-webkit-slider-thumb { background: #4a80e0; }
-.theme-dark .ra-rate-row .setting-value { color: #93c5fd; }
-.theme-dark .is-playing .ra-play-btn {
-  background: #3b6cc8;
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
-}
-.theme-dark .is-error .ra-play-btn {
-  background: #dc2626;
-  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.3);
-}
-.theme-dark .shelf-card { background: rgba(60,100,200,0.06); border-color: rgba(60,100,200,0.08); }
-.theme-dark .shelf-card:hover { background: rgba(80,130,230,0.1); border-color: rgba(80,130,230,0.25); }
-.theme-dark .shelf-name { color: #c8daf8; }
-.theme-dark .weight-btn {
-  background: rgba(14, 22, 48, 0.7);
-  border-color: rgba(100, 140, 220, 0.16);
-  color: #8ea4c4;
-}
-.theme-dark .weight-btn:hover {
-  border-color: rgba(124, 179, 245, 0.35);
-  color: #c8daf8;
-  background: rgba(60, 100, 200, 0.12);
-}
-.theme-dark .weight-btn.active {
-  background: rgba(60, 100, 200, 0.2);
-  color: #93c5fd;
-  border-color: rgba(124, 179, 245, 0.45);
-  box-shadow: 0 1px 6px rgba(0,0,0,0.3);
-}
-.theme-dark .theme-grid .theme-btn:first-child { background: rgba(60,100,200,0.15); color: #c8daf8; border-color: rgba(60,100,200,0.25); }
-.theme-dark .theme-grid .theme-btn:first-child.active { border-color: #3b6cc8; }
-.theme-dark .theme-grid .theme-btn:nth-child(2) { background: linear-gradient(180deg, #0a0f20 0%, #050810 100%); color: #8ea4c4; }
-.theme-dark .theme-grid .theme-btn:nth-child(2).active { border-color: #3b6cc8; }
-.theme-dark .theme-grid .theme-btn:nth-child(3) { background: #3a4a3a; color: #b8d8b0; }
-.theme-dark .theme-grid .theme-btn:nth-child(3).active { border-color: #5a9e42; }
-.theme-dark .size-control button {
-  background: linear-gradient(180deg, rgba(20,28,50,0.7) 0%, rgba(8,12,28,0.7) 100%);
-  border-color: rgba(60,100,200,0.2); color: #c8daf8;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
-}
-.theme-dark .size-control button:hover {
-  background: linear-gradient(180deg, rgba(60,100,200,0.2) 0%, rgba(20,28,50,0.7) 100%);
-  border-color: #1890ff; color: #40a9ff;
-  box-shadow: 0 2px 8px rgba(24,144,255,0.25);
-}
-.theme-dark .dot { background: rgba(60,100,200,0.2); }
-.theme-dark .dot.active {
-  background: linear-gradient(135deg, #1890ff 0%, #40a9ff 100%);
-  box-shadow: 0 2px 6px rgba(24,144,255,0.4);
-}
-.theme-dark .mode-switch {
-  background: rgba(14, 22, 48, 0.65);
-  border-color: rgba(100, 140, 220, 0.16);
-}
-.theme-dark .mode-btn { color: #8ea4c4; }
-.theme-dark .mode-btn:hover:not(.active) { background: rgba(255,255,255,0.05); color: #c8daf8; }
-.theme-dark .mode-btn.active {
-  background: rgba(60, 100, 200, 0.22);
-  color: #93c5fd;
-  box-shadow: 0 1px 6px rgba(0,0,0,0.35), 0 0 0 1px rgba(124, 179, 245, 0.18) inset;
-}
-.theme-dark .font-family-grid { background: transparent; }
-.theme-dark .font-btn { color: #8ea4c4; background: rgba(20,28,50,0.5); border-color: rgba(60,100,200,0.15); }
-.theme-dark .font-btn:hover { color: #c8daf8; border-color: #40a9ff; background: rgba(60,100,200,0.15); }
-.theme-dark .font-btn.active {
-  background: rgba(60,100,200,0.15); color: #40a9ff; border-color: #40a9ff;
-  box-shadow: 0 1px 4px rgba(64,169,255,0.2);
-}
-.theme-dark .nav-circle {
-  background: rgba(10,15,40,0.65);
-  border-color: rgba(80,120,220,0.15);
-  color: #8ea4c4;
-  box-shadow: 0 8px 22px rgba(0,0,0,0.45),
-              0 2px 6px rgba(0,0,0,0.25),
-              0 0 0 1px rgba(80,120,220,0.08) inset;
-}
-.theme-dark .nav-circle:hover:not(:disabled) {
-  border-color: rgba(64,169,255,0.5);
-  color: #93c5fd;
-  background: rgba(15,25,55,0.88);
-  box-shadow: 0 14px 34px rgba(64,169,255,0.3),
-              0 0 0 1px rgba(64,169,255,0.2) inset;
-}
-.theme-dark .nav-circle:active:not(:disabled) { background: rgba(64,169,255,0.18); }
-.theme-dark .info-chapter-btn {
-  background: rgba(255,255,255,0.08);
-  border-color: rgba(255,255,255,0.15);
-  color: #8ea4c4;
-}
-.theme-dark .info-chapter-btn:hover:not(:disabled) {
-  background: rgba(64,169,255,0.15);
-  border-color: #40a9ff;
-  color: #40a9ff;
-}
-.theme-dark .danger-btn {
-  background: rgba(255,77,79,0.1); border-color: rgba(255,77,79,0.3);
-  color: #ff7875;
-}
-.theme-dark .danger-btn:hover {
-  background: #ff4d4f; color: #fff; border-color: #ff4d4f;
-  box-shadow: 0 4px 12px rgba(255,77,79,0.4);
-}
-.theme-dark .nav-btn { background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.2); color: #c8daf8; font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif; }
 
 /* 护眼模式 — 树影光斑（透明底，让 body 光斑透过） */
 .theme-green { background: transparent; color: #3a5a3a; }
@@ -5251,14 +5219,14 @@ onBeforeUnmount(() => {
 .theme-parchment .annotation-zoom-divider { background: rgba(0,0,0,0.1); }
 .theme-parchment .annotation-divider { background: rgba(0,0,0,0.1); }
 .theme-parchment .reader-content p.read-aloud-active,
-.theme-parchment .reader-page-mode p.read-aloud-active {
+.theme-parchment .reader-page-mode .page-paragraph.read-aloud-active {
   background: rgba(139,105,20,0.12);
   border-left-color: #8b6914;
   box-shadow: inset 0 0 0 1px rgba(139,105,20,0.06);
 }
 .theme-green .turn-hint { color: rgba(58, 90, 58, 0.2); }
 .theme-green .reader-content p.read-aloud-active,
-.theme-green .reader-page-mode p.read-aloud-active {
+.theme-green .reader-page-mode .page-paragraph.read-aloud-active {
   background: rgba(90,158,66,0.12);
   border-left-color: #5a9e42;
   box-shadow: inset 0 0 0 1px rgba(90,158,66,0.06);

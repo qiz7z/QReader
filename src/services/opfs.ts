@@ -1,9 +1,17 @@
 import type { BookRecord, BookmarkRecord, NoteRecord, PdfAnnotation, ProgressRecord, ReaderSettings, ParsedBook } from '@/types'
+import { backupBlob, emptyBackup, parseBackup } from './backup'
+import type { AnnotationData } from '@/utils/annotationStorage'
+
+// The legacy/default profile lives at the origin root, beside other profiles.
+const DEFAULT_PROFILE_ENTRIES = new Set(['books', 'bookmarks', 'notes', 'progress', 'pdf-annotations', 'settings.json'])
 
 export class OPFSStorage {
   private root: FileSystemDirectoryHandle | null = null
   private isAvailable = false
   private initialized = false
+  private namespace: string[] = []
+
+  setNamespace(profileId: string): void { this.namespace = profileId === 'default' ? [] : ['profiles', profileId] }
 
   async initialize(): Promise<boolean> {
     if (this.initialized) return this.isAvailable
@@ -31,7 +39,7 @@ export class OPFSStorage {
 
   private async getDirectory(handle: FileSystemDirectoryHandle, path: string[], create = true): Promise<FileSystemDirectoryHandle> {
     let current = handle
-    for (const dir of path) {
+    for (const dir of [...this.namespace, ...path]) {
       current = await current.getDirectoryHandle(dir, { create })
     }
     return current
@@ -119,9 +127,13 @@ export class OPFSStorage {
     if (!this.root || !this.isAvailable) return
 
     try {
-      if (path.length === 0) {
+      if (path.length === 0 && this.namespace.length > 0) {
+        const dir = await this.getDirectory(this.root, [], false)
+        for await (const [entry] of dir) await dir.removeEntry(entry, { recursive: true })
+      } else if (path.length === 0) {
         const entries = await this.listDirectory([])
         for (const entry of entries) {
+          if (!DEFAULT_PROFILE_ENTRIES.has(entry)) continue
           await this.root!.removeEntry(entry, { recursive: true })
         }
       } else {
@@ -170,33 +182,28 @@ export class OPFSStorage {
     await this.ensureInitialized()
     if (!this.root || !this.isAvailable) throw new Error('[OPFS] Not available')
 
-    const exportData: Record<string, any> = {
-      version: 1,
-      exportDate: new Date().toISOString(),
-      books: {},
-      parsedBooks: {},
-      bookmarks: {},
-      notes: {},
-      progress: {},
-      settings: null,
-      pdfAnnotations: {},
-    }
+    const exportData = emptyBackup()
 
     const books = await this.listDirectory(['books'])
     for (const bookId of books) {
-      if (bookId.endsWith('.json')) {
+      if (bookId.endsWith('.json') && !bookId.endsWith('_parsed.json')) {
         const id = bookId.replace('.json', '')
         const metadata = await this.readJSON<BookRecord>(['books'], bookId)
-        if (metadata) exportData.books[id] = metadata
+        if (!metadata) throw new Error(`书籍元数据损坏，无法完整备份: ${bookId}`)
+        exportData.books[id] = metadata
 
         const parsed = await this.readJSON<ParsedBook>(['books'], `${id}_parsed.json`)
-        if (parsed) exportData.parsedBooks[id] = parsed
+        if (!parsed || !Array.isArray(parsed.content) || !Array.isArray(parsed.toc)) {
+          throw new Error(`解析内容缺失，无法完整备份: ${id}`)
+        }
+        exportData.parsedBooks[id] = parsed
 
         const rawFile = await this.readBinary(['books'], `${id}_raw`)
-        if (rawFile) exportData.books[id].rawFile = Array.from(new Uint8Array(rawFile))
+        if (!rawFile) throw new Error(`原始书籍文件缺失，无法完整备份: ${id}`)
+        exportData.books[id].rawFile = rawFile
 
         const cover = await this.readBinary(['books'], `${id}_cover`)
-        if (cover) exportData.books[id].cover = Array.from(new Uint8Array(cover))
+        exportData.books[id].cover = cover
 
         const bookmarks = await this.readJSON<BookmarkRecord[]>(['bookmarks'], `${id}.json`)
         if (bookmarks) exportData.bookmarks[id] = bookmarks
@@ -207,33 +214,41 @@ export class OPFSStorage {
         const progress = await this.readJSON<ProgressRecord>(['progress'], `${id}.json`)
         if (progress) exportData.progress[id] = progress
 
-        const annotations = await this.readJSON<PdfAnnotation[]>(['pdf-annotations'], `${id}.json`)
-        if (annotations) exportData.pdfAnnotations[id] = annotations
       }
+    }
+
+    // Drawing annotations use a PDF hash, not the book UUID. Enumerate them independently.
+    for (const filename of await this.listDirectory(['pdf-annotations'])) {
+      if (!filename.endsWith('.json')) continue
+      const id = filename.slice(0, -5)
+      const value = await this.readJSON<AnnotationData | PdfAnnotation[]>(['pdf-annotations'], filename)
+      if (!value) throw new Error(`PDF 标注损坏，无法完整备份: ${filename}`)
+      if (Array.isArray(value)) exportData.pdfAnnotations[id] = value
+      else exportData.pdfAnnotationFiles[id] = value
     }
 
     const settings = await this.readJSON<ReaderSettings>([], 'settings.json')
     if (settings) exportData.settings = settings
 
-    return new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
+    return backupBlob(exportData)
   }
 
   async importAllData(data: string): Promise<void> {
     await this.ensureInitialized()
     if (!this.root || !this.isAvailable) throw new Error('[OPFS] Not available')
 
-    const importData = JSON.parse(data)
+    const importData = parseBackup(data)
 
     if (importData.settings) await this.writeJSON([], 'settings.json', importData.settings)
 
     for (const [bookId, bookData] of Object.entries<any>(importData.books || {})) {
       const metadata = { ...bookData }
       if (metadata.rawFile) {
-        await this.writeBinary(['books'], `${bookId}_raw`, new Blob([new Uint8Array(metadata.rawFile)]))
+        await this.writeBinary(['books'], `${bookId}_raw`, metadata.rawFile)
         delete metadata.rawFile
       }
       if (metadata.cover) {
-        await this.writeBinary(['books'], `${bookId}_cover`, new Blob([new Uint8Array(metadata.cover)]))
+        await this.writeBinary(['books'], `${bookId}_cover`, metadata.cover)
         delete metadata.cover
       }
       await this.writeJSON(['books'], `${bookId}.json`, metadata)
@@ -257,6 +272,9 @@ export class OPFSStorage {
 
     for (const [bookId, annotations] of Object.entries<any>(importData.pdfAnnotations || {})) {
       await this.writeJSON(['pdf-annotations'], `${bookId}.json`, annotations)
+    }
+    for (const [fileId, annotations] of Object.entries(importData.pdfAnnotationFiles)) {
+      await this.writeJSON(['pdf-annotations'], `${fileId}.json`, annotations)
     }
   }
 

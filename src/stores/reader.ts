@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { profileStorageKey } from '@/services/GuestService'
 
 const LINE_HEIGHTS = [1.2, 1.4, 1.6, 1.8, 2.0]
 
@@ -14,23 +15,23 @@ export const useReaderStore = defineStore('reader', {
   actions: {
     setFontSize(v: number) {
       this.fontSize = v
-      try { localStorage.setItem('reader-fontSize', String(v)) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-fontSize'), String(v)) } catch {}
     },
     setFontWeight(v: number) {
       this.fontWeight = v
-      try { localStorage.setItem('reader-fontWeight', String(v)) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-fontWeight'), String(v)) } catch {}
     },
     setTheme(v: 'light' | 'dark' | 'green' | 'parchment') {
       this.theme = v
-      try { localStorage.setItem('reader-theme', v) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-theme'), v) } catch {}
     },
     setFontFamily(v: number) {
       this.fontFamily = v
-      try { localStorage.setItem('reader-fontFamily', String(v)) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-fontFamily'), String(v)) } catch {}
     },
     setLineHeight(v: number) {
       this.lineHeight = v
-      try { localStorage.setItem('reader-lineHeight', String(v)) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-lineHeight'), String(v)) } catch {}
     },
     getLineHeight(): number {
       const idx = Math.max(0, Math.min(LINE_HEIGHTS.length - 1, (this.lineHeight || 3) - 1))
@@ -38,34 +39,34 @@ export const useReaderStore = defineStore('reader', {
     },
     setReaderMode(v: 'scroll' | 'page') {
       this.readerMode = v
-      try { localStorage.setItem('reader-readerMode', v) } catch {}
+      try { localStorage.setItem(profileStorageKey('reader-readerMode'), v) } catch {}
     },
     initFromStorage() {
       try {
-        const fs = localStorage.getItem('reader-fontSize')
+        const fs = localStorage.getItem(profileStorageKey('reader-fontSize'))
         if (fs) { const n = parseInt(fs, 10); if (!Number.isNaN(n)) this.fontSize = Math.max(1, Math.min(5, n)) }
       } catch {}
       try {
-        const fw = localStorage.getItem('reader-fontWeight')
+        const fw = localStorage.getItem(profileStorageKey('reader-fontWeight'))
         if (fw) { const n = parseInt(fw, 10); if (!Number.isNaN(n)) this.fontWeight = Math.max(1, Math.min(5, n)) }
       } catch {}
       try {
-        const t = localStorage.getItem('reader-theme')
+        const t = localStorage.getItem(profileStorageKey('reader-theme'))
         if (t === 'light' || t === 'dark' || t === 'green' || t === 'parchment') this.theme = t
       } catch {}
       try {
-        const ff = localStorage.getItem('reader-fontFamily')
+        const ff = localStorage.getItem(profileStorageKey('reader-fontFamily'))
         if (ff) {
           const n = parseInt(ff, 10)
           if (!Number.isNaN(n)) this.fontFamily = n
         }
       } catch {}
       try {
-        const lh = localStorage.getItem('reader-lineHeight')
+        const lh = localStorage.getItem(profileStorageKey('reader-lineHeight'))
         if (lh) { const n = parseInt(lh, 10); if (!Number.isNaN(n)) this.lineHeight = Math.max(1, Math.min(5, n)) }
       } catch {}
       try {
-        const rm = localStorage.getItem('reader-readerMode')
+        const rm = localStorage.getItem(profileStorageKey('reader-readerMode'))
         if (rm === 'scroll' || rm === 'page') this.readerMode = rm
       } catch {}
     }

@@ -239,6 +239,7 @@ function startTTSServer() {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
 
     if (req.method === 'OPTIONS') { res.writeHead(200); res.end(); return }
+    if (await require('../server/tts-gpu-http.cjs').handleGpuRequest(req, res, localTTS)) return
 
     if (req.url === '/api/health' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' })

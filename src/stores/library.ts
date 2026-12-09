@@ -39,7 +39,9 @@ export const useLibraryStore = defineStore('library', () => {
     loadProgress.value = 0
     const startTime = Date.now()
     try {
-      const total = await StorageService.getBooksCount()
+      // Load the metadata once. The old per-batch call rescanned the entire library.
+      const allBooks = await StorageService.getAllBooks()
+      const total = allBooks.length
       if (total === 0) {
         books.value = []
         applyFilter()
@@ -50,7 +52,7 @@ export const useLibraryStore = defineStore('library', () => {
       const batches = Math.ceil(total / BATCH_SIZE)
 
       for (let i = 0; i < batches; i++) {
-        const batch = await StorageService.getBooksBatch(i * BATCH_SIZE, BATCH_SIZE)
+        const batch = allBooks.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE)
         loaded.push(...batch)
         books.value = [...loaded]
         applyFilter()

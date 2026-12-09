@@ -15,7 +15,9 @@
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
+const { createHash } = require('crypto')
 const { spawn } = require('child_process')
+const { createGpuTts } = require('./gpu-tts.cjs')
 
 // ---------- 模型目录 ----------
 
@@ -26,6 +28,7 @@ function modelsRoot() {
   }
   return path.join(os.homedir(), '.config', 'QReader', 'tts-models')
 }
+const gpu = createGpuTts(modelsRoot)
 
 const MODEL_SPECS = {
   melo: {
@@ -65,6 +68,16 @@ const state = {
   engines: new Map(),   // key: 'melo' | 'kokoro' -> OfflineTts 实例（懒加载后常驻）
   downloading: null,    // 'melo' | 'kokoro' | null
   downloadError: null,
+  downloadProgress: null,
+}
+
+function updateDownloadedBytes() {
+  const progress = state.downloadProgress
+  if (!state.downloading || !progress || !['connecting', 'downloading'].includes(progress.phase)) return
+  try {
+    progress.receivedBytes = fs.statSync(path.join(modelsRoot(), `${state.downloading}.download.tar.bz2`)).size
+    if (progress.receivedBytes > 0) progress.phase = 'downloading'
+  } catch { /* curl has not created the file yet */ }
 }
 
 function modelDir(name) {
@@ -81,13 +94,26 @@ function isInstalled(name) {
 }
 
 function getStatus() {
+  updateDownloadedBytes()
   return {
     melo: isInstalled('melo'),
     kokoro: isInstalled('kokoro'),
     downloading: state.downloading,
     downloadError: state.downloadError,
+    downloadProgress: state.downloadProgress ? { ...state.downloadProgress } : null,
+    provider: gpu.status().enabled ? 'cuda' : 'cpu',
+    requestedProvider: process.env.QR_TTS_PROVIDER || 'cpu',
+    threads: inferenceThreads(),
+    gpu: gpu.status(),
     modelsRoot: modelsRoot(),
   }
+}
+
+function inferenceThreads() {
+  const requested = Number(process.env.QR_TTS_THREADS)
+  if (Number.isFinite(requested) && requested >= 1) return Math.min(12, Math.floor(requested))
+  // Default to a small CPU budget, even on high-core developer machines.
+  return Math.max(1, Math.min(2, Math.floor(os.cpus().length / 4) || 1))
 }
 
 // ---------- 懒加载 ----------
@@ -118,7 +144,6 @@ function ensureLoaded(name) {
         model: path.join(dir, 'model.onnx'),
         voices: path.join(dir, 'voices.bin'),
         tokens: path.join(dir, 'tokens.txt'),
-        dataDir: path.join(dir, 'espeak-ng-data'),
         dictDir: path.join(dir, 'dict'),
         lexicon: path.join(dir, 'lexicon-zh.txt'),
       } }
@@ -130,12 +155,12 @@ function ensureLoaded(name) {
       } }
 
   const t0 = Date.now()
-  const tts = new sherpa.OfflineTts({
-    model: modelConfig,
-    numThreads: Math.max(2, Math.min(4, os.cpus().length)),
-    debug: 0,
-    provider: 'cpu',
-  })
+  const requestedProvider = String(process.env.QR_TTS_PROVIDER || 'cpu').toLowerCase()
+  if (requestedProvider !== 'cpu') console.warn(`[LocalTTS] 当前内置运行库仅支持 CPU，未启用 ${requestedProvider}`)
+  // sherpa-onnx reads execution settings from model, not the top-level config.
+  // Top-level numThreads/provider are silently ignored by its native binding.
+  const config = { model: { ...modelConfig, numThreads: inferenceThreads(), debug: 0, provider: 'cpu' } }
+  const tts = new sherpa.OfflineTts(config)
   // 首次加载 2-3 秒，之后常驻内存（Melo ~250MB / Kokoro ~500MB）
   state.engines.set(name, tts)
   console.log(`[LocalTTS] ${name} 模型加载完成 ${Date.now() - t0}ms`)
@@ -204,34 +229,64 @@ function samplesToWav(samples, sampleRate) {
  * @param {string} text    待读文本
  * @param {string} rate    Edge 风格语速字符串（'+0%' / '+30%' / '-20%'）
  *
- * 串行队列：本地合成是 CPU 密集型（fp32 ~0.7x 实时比），并发推理互相
- * 抢线程只会让"正在播放那句的下一句"更慢。先进先出保证：
- *   首句独占 CPU 最快出声 → 播放期间刚好合成完下一句 → 流水线无缝。
+ * 单个模型实例串行推理，使用模型内线程并行加速。
+ * 成功音频使用有容量上限的内存缓存；停止/重播无需重新推理。
  */
 let synthChain = Promise.resolve()
+const synthRequests = new Map()
+const synthCache = new Map()
+const SYNTH_CACHE_BYTES = 64 * 1024 * 1024
+const SYNTH_CACHE_ENTRIES = 256
+let synthCacheBytes = 0
+
 async function synthesize(voiceId, text, rate = '+0%') {
+  const m = /^local:(melo|kokoro)(?::(\d+))?$/.exec(voiceId || '')
+  if (!m) throw new Error(`无效的本地音色 ID: ${voiceId}`)
+  const name = m[1]
+  const sid = name === 'kokoro' ? (m[2] !== undefined ? +m[2] : 0) : 0
+  const pct = parseFloat(rate) || 0
+  const speed = Math.max(0.5, Math.min(2, 1 + pct / 100))
+  const clean = normalizeNumbers(text.replace(/<[^>]*>/g, ' ').trim())
+  if (!clean) throw new Error('文本内容为空')
+  const key = createHash('sha256').update(JSON.stringify([modelsRoot(), name, sid, speed, clean])).digest('hex')
+  const cached = synthCache.get(key)
+  if (cached) {
+    synthCache.delete(key)
+    synthCache.set(key, cached)
+    return cached
+  }
+  if (synthRequests.has(key)) return synthRequests.get(key)
   const run = async () => {
-    const m = /^local:(melo|kokoro)(?::(\d+))?$/.exec(voiceId || '')
-    if (!m) throw new Error(`无效的本地音色 ID: ${voiceId}`)
-    const name = m[1]
-    const sid = name === 'kokoro' ? (m[2] !== undefined ? +m[2] : 0) : 0
-
-    const tts = ensureLoaded(name)
-    // Edge 百分比语速 → 倍速（local 引擎只支持 speed 倍率，无 pitch/volume）
-    const pct = parseFloat(rate) || 0
-    const speed = Math.max(0.5, Math.min(2, 1 + pct / 100))
-
-    const clean = normalizeNumbers(text.replace(/<[^>]*>/g, ' ').trim())
-    if (!clean) throw new Error('文本内容为空')
-
-    const audio = tts.generate({ text: clean, sid, speed })
+    let audio
+    if (gpu.status().enabled) {
+      try { audio = await gpu.generate({ name, text: clean, sid, speed }) }
+      catch (error) { console.warn(`[LocalTTS] GPU 失败，回退 CPU: ${error.message}`) }
+    }
+    if (!audio) {
+      const tts = ensureLoaded(name)
+      audio = typeof tts.generateAsync === 'function'
+        ? await tts.generateAsync({ text: clean, sid, speed })
+        : tts.generate({ text: clean, sid, speed })
+    }
     if (!audio || audio.samples.length < 100) throw new Error('本地合成无音频输出')
-    return samplesToWav(audio.samples, audio.sampleRate)
+    const buffer = samplesToWav(audio.samples, audio.sampleRate)
+    if (buffer.length <= SYNTH_CACHE_BYTES) {
+      while (synthCache.size && (synthCacheBytes + buffer.length > SYNTH_CACHE_BYTES || synthCache.size >= SYNTH_CACHE_ENTRIES)) {
+        const oldest = synthCache.keys().next().value
+        synthCacheBytes -= synthCache.get(oldest).length
+        synthCache.delete(oldest)
+      }
+      synthCache.set(key, buffer)
+      synthCacheBytes += buffer.length
+    }
+    return buffer
   }
   const p = synthChain.then(run, run)
   // 链上吞掉错误，避免一条失败堵死后续
   synthChain = p.then(() => undefined, () => undefined)
-  return p
+  synthRequests.set(key, p)
+  try { return await p }
+  finally { synthRequests.delete(key) }
 }
 
 // ---------- 模型下载（curl + 系统 tar，跟随系统代理） ----------
@@ -259,22 +314,41 @@ async function downloadModel(name) {
   if (state.downloading) throw new Error('已有下载任务进行中')
   if (isInstalled(name)) return { already: true }
 
-  state.downloading = name
-  state.downloadError = null
   const root = modelsRoot()
   fs.mkdirSync(root, { recursive: true })
+  state.downloading = name
+  state.downloadError = null
+  state.downloadProgress = { phase: 'connecting', receivedBytes: 0, totalBytes: null }
 
   // 后台执行，通过 getStatus() 轮询结果
   ;(async () => {
     const tmpTar = path.join(root, `${name}.download.tar.bz2`)
     try {
+      // A leftover partial archive must not count towards this new transfer.
+      fs.rmSync(tmpTar, { force: true })
       const proxy = detectSystemProxy()
       const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl'
-      const args = ['-L', '--fail', '--connect-timeout', '20', '-o', tmpTar, spec.url]
+      const args = ['-L', '--fail', '--silent', '--show-error', '--dump-header', '-', '--connect-timeout', '20', '-o', tmpTar, spec.url]
       if (proxy) args.push('-x', proxy)
       console.log(`[LocalTTS] 开始下载 ${name}（约 ${spec.sizeMB}MB）${proxy ? ' via ' + proxy : ''}`)
-      await runProc(curlBin, args, null, 600000)
+      let headers = ''
+      await runProc(curlBin, args, null, 600000, chunk => {
+        headers += chunk.toString()
+        let boundary
+        while ((boundary = headers.indexOf('\r\n\r\n')) !== -1) {
+          const block = headers.slice(0, boundary)
+          headers = headers.slice(boundary + 4)
+          // Follow redirects, but only use the final successful response's
+          // byte length. Estimated model sizes are never progress totals.
+          if (!/^HTTP\/\S+\s+2\d\d\b/i.test(block)) continue
+          const length = Number(block.match(/^content-length:\s*(\d+)\s*$/im)?.[1])
+          state.downloadProgress.totalBytes = Number.isSafeInteger(length) && length > 0 ? length : null
+          state.downloadProgress.phase = 'downloading'
+        }
+      })
 
+      updateDownloadedBytes()
+      state.downloadProgress.phase = 'extracting'
       console.log(`[LocalTTS] 解压 ${name}...`)
       const tmpDir = path.join(root, `.extract-${name}`)
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -290,9 +364,11 @@ async function downloadModel(name) {
       fs.renameSync(extractedDir, finalDir)
       fs.rmSync(tmpDir, { recursive: true, force: true })
       fs.rmSync(tmpTar, { force: true })
+      state.downloadProgress.phase = 'complete'
       console.log(`[LocalTTS] ${name} 安装完成 → ${finalDir}`)
     } catch (e) {
       state.downloadError = `${name}: ${e.message}`
+      state.downloadProgress.phase = 'error'
       console.error('[LocalTTS] 下载失败:', e.message)
       try { fs.rmSync(tmpTar, { force: true }) } catch {}
     } finally {
@@ -303,13 +379,14 @@ async function downloadModel(name) {
   return { started: true }
 }
 
-function runProc(bin, args, cwd, timeoutMs) {
+function runProc(bin, args, cwd, timeoutMs, onStdout) {
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd: cwd || undefined, shell: false, windowsHide: true })
     let errOut = ''
     const timer = setTimeout(() => { p.kill(); reject(new Error(`${bin} 超时`)) }, timeoutMs)
-    p.stderr?.on('data', d => { errOut += d })
-    p.on('exit', (code) => {
+    p.stdout?.on('data', d => { onStdout?.(d) })
+    p.stderr?.on('data', d => { errOut = (errOut + d).slice(-1000) })
+    p.on('close', (code) => {
       clearTimeout(timer)
       if (code === 0) resolve()
       else reject(new Error(`${bin} 退出码 ${code}: ${errOut.slice(-300)}`))
@@ -319,6 +396,9 @@ function runProc(bin, args, cwd, timeoutMs) {
 }
 
 module.exports = {
+  detectGpu: gpu.detect,
+  setGpuEnabled: gpu.setEnabled,
+  stopGpu: gpu.stop,
   modelsRoot,
   getStatus,
   synthesize,

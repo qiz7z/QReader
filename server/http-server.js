@@ -3,6 +3,7 @@ import msedgeTTS from 'msedge-tts';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const localTTS = require('./local-tts.cjs');
+const { handleGpuRequest } = require('./tts-gpu-http.cjs');
 
 const { MsEdgeTTS, OUTPUT_FORMAT } = msedgeTTS;
 
@@ -109,6 +110,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (await handleGpuRequest(req, res, localTTS)) return;
+
   // 健康检查
   if (req.url === '/api/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -188,7 +191,7 @@ const server = http.createServer(async (req, res) => {
           res.end(JSON.stringify({ error: '无效模型名，仅支持 melo / kokoro' }));
           return;
         }
-        const r = localTTS.downloadModel(model);
+        const r = await localTTS.downloadModel(model);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(r));
       } catch (error) {
@@ -264,6 +267,7 @@ server.listen(PORT, '127.0.0.1', () => {
 
 // 优雅退出
 process.on('SIGINT', () => {
+  localTTS.stopGpu();
   console.log('[TTS Server] 正在关闭...');
   server.close(() => process.exit(0));
 });

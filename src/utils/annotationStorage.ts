@@ -2,14 +2,16 @@
  * PDF 标注数据存储工具
  *
  * 存储策略（v1.2.4+）：
- *   主存储: OPFS（pdf-annotations/{fileId}.json）— 纳入"导出数据"备份体系
+ *   主存储: OPFS，自动降级 IndexedDB；两种后端均纳入备份
  *   迁移:   首次加载时自动从旧版 localStorage 迁移到 OPFS
  *   API:    保持同步签名 — 内部用内存缓存，写入内存后异步落盘
  *
  * 旧版 localStorage 仅作为迁移来源，不再作为主存储。
  */
 
-import { opfs } from '@/services/opfs'
+import { StorageService } from '@/services/StorageService'
+import { getPdfFileId } from '@/utils/pdfFileId'
+import { profileStorageKey } from '@/services/GuestService'
 
 export interface Point {
   x: number
@@ -39,30 +41,19 @@ const LEGACY_PREFIX = 'qreader_pdf_annotations_'
 const memoryCache = new Map<string, PdfAnnotation[]>()
 // fileId -> fileName（落盘时需要）
 const fileNameCache = new Map<string, string>()
-// 已执行过迁移的 fileId（本次会话内）
-const migratedIds = new Set<string>()
+// Share in-flight reads and serialize writes for each PDF.
+const loading = new Map<string, Promise<PdfAnnotation[]>>()
+const writes = new Map<string, Promise<boolean>>()
+const failedWrites = new Set<string>()
 
 function generateId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 9)}`
 }
 
-function computeFileHash(arrayBuffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(arrayBuffer)
-  let hash = 0
-  const len = Math.min(bytes.length, 1024 * 1024)
-
-  for (let i = 0; i < len; i++) {
-    hash = ((hash << 5) - hash) + bytes[i]
-    hash = hash & hash
-  }
-
-  return Math.abs(hash).toString(36)
-}
-
 /** 从旧版 localStorage 读取（仅迁移用） */
 function readLegacy(fileId: string): PdfAnnotation[] {
   try {
-    const raw = localStorage.getItem(`${LEGACY_PREFIX}${fileId}`)
+    const raw = localStorage.getItem(profileStorageKey(`${LEGACY_PREFIX}${fileId}`))
     if (!raw) return []
     const parsed: AnnotationData = JSON.parse(raw)
     return parsed.annotations || []
@@ -74,20 +65,27 @@ function readLegacy(fileId: string): PdfAnnotation[] {
 /** 初始化某个 fileId：OPFS 优先，localStorage 兜底迁移 */
 async function ensureLoaded(fileId: string): Promise<PdfAnnotation[]> {
   if (memoryCache.has(fileId)) return memoryCache.get(fileId)!
-  if (migratedIds.has(fileId)) return []
+  const pending = loading.get(fileId)
+  if (pending) return pending
+  const task = readAnnotations(fileId).finally(() => { loading.delete(fileId) })
+  loading.set(fileId, task)
+  return task
+}
 
-  migratedIds.add(fileId)
+async function readAnnotations(fileId: string): Promise<PdfAnnotation[]> {
 
   // 1. 尝试 OPFS
   try {
-    const data = await opfs.readJSON<AnnotationData>(['pdf-annotations'], `${fileId}.json`)
+    const data = await StorageService.getAnnotationFile(fileId)
+    if (memoryCache.has(fileId)) return memoryCache.get(fileId)!
     if (data && Array.isArray(data.annotations)) {
       memoryCache.set(fileId, data.annotations)
       fileNameCache.set(fileId, data.fileName || '')
       return data.annotations
     }
   } catch (e) {
-    console.warn('[AnnotationStorage] OPFS read failed, falling back:', e)
+    console.error('[AnnotationStorage] 读取标注失败:', e)
+    // Keep the legacy localStorage recovery path available when the active backend is temporarily unavailable.
   }
 
   // 2. 旧版 localStorage 数据迁移
@@ -97,7 +95,7 @@ async function ensureLoaded(fileId: string): Promise<PdfAnnotation[]> {
     // 异步写入 OPFS，成功后清除旧 localStorage 条目
     void persist(fileId, legacy).then(ok => {
       if (ok) {
-        try { localStorage.removeItem(`${LEGACY_PREFIX}${fileId}`) } catch {}
+        try { localStorage.removeItem(profileStorageKey(`${LEGACY_PREFIX}${fileId}`)) } catch {}
       }
     })
     return legacy
@@ -109,20 +107,33 @@ async function ensureLoaded(fileId: string): Promise<PdfAnnotation[]> {
 
 /** 异步落盘到 OPFS */
 async function persist(fileId: string, annotations: PdfAnnotation[]): Promise<boolean> {
-  try {
-    await opfs.initialize()
-    const data: AnnotationData = {
-      fileId,
-      fileName: fileNameCache.get(fileId) || '',
-      annotations,
-      lastModified: Date.now()
+  const snapshot: PdfAnnotation[] = JSON.parse(JSON.stringify(annotations))
+  const task = (writes.get(fileId) ?? Promise.resolve(true)).then(async () => {
+    try {
+      const data: AnnotationData = {
+        fileId,
+        fileName: fileNameCache.get(fileId) || '',
+        annotations: snapshot,
+        lastModified: Date.now()
+      }
+      await StorageService.saveAnnotationFile(data)
+      failedWrites.delete(fileId)
+      return true
+    } catch (e) {
+      failedWrites.add(fileId)
+      console.error('[AnnotationStorage] 保存标注失败:', e)
+      return false
     }
-    await opfs.writeJSON(['pdf-annotations'], `${fileId}.json`, data)
-    return true
-  } catch (e) {
-    console.error('[AnnotationStorage] OPFS write failed:', e)
-    return false
-  }
+  })
+  writes.set(fileId, task)
+  try { return await task } finally { if (writes.get(fileId) === task) writes.delete(fileId) }
+}
+
+/** Wait for queued drawing writes before creating a backup. */
+export async function flushAnnotationWrites(): Promise<void> {
+  await Promise.all(writes.values())
+  const results = await Promise.all([...failedWrites].map(id => persist(id, memoryCache.get(id) ?? [])))
+  if (results.some(ok => !ok)) throw new Error('PDF 标注尚未保存成功，请重试')
 }
 
 /**
@@ -197,5 +208,5 @@ export function deleteAnnotation(fileId: string, annotationId: string): void {
  * 从 PDF 文件计算 ID
  */
 export function getFileIdFromPdf(rawFile: ArrayBuffer): string {
-  return computeFileHash(rawFile)
+  return getPdfFileId(rawFile)
 }

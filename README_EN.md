@@ -7,7 +7,7 @@
 A web-based single-page ebook reader supporting multiple formats including TXT, PDF, EPUB, MOBI, DOCX, and Markdown.
 
 ![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6)
+![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178c6)
 ![Vite](https://img.shields.io/badge/Vite-8.x-646cff)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
@@ -71,9 +71,9 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 - **Local Offline Engine**: Built-in sherpa-onnx neural voices (MeloTTS 170MB / Kokoro 365MB·100 voices), fully offline; one-click voice pack download in the panel with system proxy support
 - **Smart Fallback**: Edge failure auto-switches to local offline with toast notice; if local is unavailable too, session falls back to system voices
 - **Number Reading Preprocessing**: Auto-converts "2026-11-28" style text into proper Chinese readings
-- **Sliding Window Prefetch**: Prefetches next 3 sentences (1 for local engine) while current one plays
-- **Local Synthesis Serialization**: CPU synthesis FIFO queue — first sentence gets full CPU, seamless pipelining during playback
-- **Skip on Fail**: Retries once per sentence then auto-skips, never gets stuck on one sentence
+- **Chapter Audio Cache**: Synthesizes the current chapter before playback (3 Edge workers, serial local synthesis), then preloads the next chapter during playback
+- **Resource-Saving Synthesis**: Uses at most 2 CPU threads by default and prepares the whole chapter serially; GPU requires detection and manual activation, with VRAM released on disable or after 30 idle seconds
+- **Failed Segment Retry**: Playback waits for the whole chapter; successful audio is preserved so only failed segments need retrying
 - **Ghost Voice Fallback**: System voice failures auto-switch to the browser's default engine
 - **Read Aloud Panel UI**: Gradient play button + breathing pulse animation + wave bars
 - **Voice Chip Grid**: Grouped by engine (Online Edge / Offline Local / System), Chinese voice names, male blue / female pink avatars
@@ -113,7 +113,7 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 | Category | Technology | Version |
 |----------|------------|---------|
 | **Framework** | Vue 3 (Composition API) | 3.5.34 |
-| **Language** | TypeScript | 5.x |
+| **Language** | TypeScript | 6.x |
 | **Build Tool** | Vite | 8.x |
 | **Router** | Vue Router | 5.x |
 | **State Management** | Pinia | 3.x |
@@ -133,7 +133,9 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 | DOCX | mammoth |
 | Markdown | marked |
 | TXT | Built-in parser |
-| MOBI | Custom parser |
+| MOBI | PalmDB / MOBI 6/7, uncompressed or PalmDOC-compressed |
+
+DRM encryption, KF8/AZW3 and Huff/CDIC compression are currently unsupported. Convert these books to EPUB before importing.
 
 ---
 
@@ -141,7 +143,7 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 
 ### Requirements
 
-- Node.js 18+ 
+- Node.js 20.19+ or 22.12+ (Node.js 24 LTS recommended)
 - npm 9+
 - Modern browser (Chrome, Edge, Firefox)
 
@@ -459,6 +461,21 @@ addNote(note: NoteRecord): Promise<void>
 # Type checking
 npm run typecheck
 
+# Storage, migration, progress and MOBI regression tests (in-memory database)
+npm test
+
+# Browser regression tests (isolated library; requires Microsoft Edge)
+npm run test:browser
+
+# Optional CPU inference threads (resource-saving default: at most 2; more threads increase load)
+PowerShell: `$env:QR_TTS_THREADS='8'; npm run server`
+# GPU is off by default; detect and manually enable it in the offline panel. Components are never downloaded automatically.
+# QR_TTS_PROVIDER=cuda does not automatically enable GPU.
+# Session audio cache is limited to 64 MiB / 256 segments and survives stopping playback.
+# Compare original and corrected settings sequentially, without competing CPU workloads:
+node scripts/benchmark-tts.cjs melo 6 cpu legacy
+node scripts/benchmark-tts.cjs melo 12 cpu nested
+
 # Build test
 npm run build
 ```
@@ -556,7 +573,7 @@ A: Read Aloud uses a three-layer engine architecture: Edge TTS online synthesis 
 
 ### Q: What are the local offline voice packs and how do I download them?
 
-A: Local voice packs are sherpa-onnx based offline neural voices (MeloTTS ~170MB / Kokoro ~365MB·100 voices). Once downloaded, they work fully offline. Click the download button in the "Offline · Local" group of the Read Aloud panel — download follows your system proxy automatically. Models are stored in `%APPDATA%/QReader/tts-models/` and don't affect installer size. Note: local synthesis runs on CPU at ~0.7-0.8x realtime, so continuous reading may pause — best used as an offline backup; prefer online voices for daily reading.
+A: Local voice packs are sherpa-onnx based offline neural voices (MeloTTS ~170MB / Kokoro ~365MB·100 voices). Once downloaded, they work fully offline. Click the download button in the "Offline · Local" group of the Read Aloud panel — download follows your system proxy automatically. Models are stored in `%APPDATA%/QReader/tts-models/` and don't affect installer size. Local synthesis uses at most 2 CPU threads by default and prepares the entire chapter before playback. The first request loads the model; preparation time depends on chapter length and hardware. Replaying audio within the same server session reuses the audio cache. GPU is off by default. On Windows x64, compatible NVIDIA hardware and acceleration components must pass detection before you can manually enable it. Disabling GPU or leaving it idle for 30 seconds releases VRAM; restarting leaves it off. Missing components keep synthesis on CPU without automatically installing large dependencies. See [offline TTS performance notes](docs/tts-performance.md) for developer setup.
 
 ### Q: Why is my shelf empty / where did my imported books go?
 
@@ -583,11 +600,11 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 #### New Features
 - **Three-Layer Engine Architecture**: Edge online (default) → Local offline MeloTTS/Kokoro (optional install) → System voices (fallback), auto-degrading
 - **Local Offline Neural Voices**: sherpa-onnx + MeloTTS/Kokoro models, one-click pack download in panel (system proxy aware + extraction validation), fully offline
-- **Local Synthesis Serialization**: CPU synthesis FIFO queue (fp32 measured faster than int8; GPU yields no gain for VITS), first sentence gets full CPU
+- **Local Synthesis Serialization**: FIFO synthesis queue; currently defaults to resource-saving CPU with GPU available after detection and manual activation, and waits for the entire chapter before playback
 - **Number Reading Preprocessing**: Auto-converts years/decimals/numerals into Chinese readings
 - **Engine Switch Notice**: Server signals degradation via `X-TTS-Engine` response header, frontend toasts the switch
-- **Sliding Window Prefetch**: Prefetch expanded from 1 to 3 sentences (Map cache + pendingSet dedup; 1 for local engine to avoid timeout), eliminating read aloud stuttering
-- **Skip on Fail**: Retries once per sentence then auto-skips to next, never stuck on one sentence
+- **Chapter Preloading**: Prepares the entire chapter with 3 Edge workers or serial local synthesis, then preloads the next chapter during playback
+- **Failed Segment Retry**: Preserves successful audio and starts playback after failed segments have been retried
 - **Frontend 15s Timeout**: Independent fetch timeout, replacing backend 15s idle wait
 - **Read Aloud Panel Redesign**: Gradient play button + breathing pulse + wave bar animation + status pill
 - **Voice Chip Grid**: Dropdown replaced with 2-column chip grid, grouped by engine (Online Edge / Offline Local / System)

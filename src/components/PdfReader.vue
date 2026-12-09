@@ -57,6 +57,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'annotations-change', annotations: PdfAnnotation[]): void
   (e: 'erase-annotation', annotationId: string): void
+  (e: 'position-change'): void
+  (e: 'ready', data: ArrayBuffer): void
 }>()
 
 const loading = ref(true)
@@ -67,6 +69,9 @@ const pagesElRef = ref<HTMLElement | null>(null)
 const canvasRefs = new Map<number, HTMLCanvasElement>()
 const annotationCanvasRefs = new Map<number, HTMLCanvasElement>()
 const renderTasks = new Map<number, any>()
+// Reserve the page before getPage() resolves so scroll and resize cannot
+// start overlapping PDF.js renders on the same canvas.
+const pendingRenders = new Map<number, object>()
 /** 已成功渲染过的页（缓存，滚回时跳过重渲） */
 const renderedPages = new Set<number>()
 /** 每页 CSS 占位高度（BASE_RENDER_SCALE 下，响应式以便模板刷新） */
@@ -175,6 +180,7 @@ function checkVisiblePages() {
 }
 
 function onScroll() {
+  emit('position-change')
   if (scrollRafId) return
   scrollRafId = requestAnimationFrame(() => {
     scrollRafId = 0
@@ -202,14 +208,17 @@ async function renderPage(pageNum: number) {
   const canvas = canvasRefs.get(pageNum)
   if (!canvas || !pdfDoc) return
   if (renderedPages.has(pageNum) && canvas.width > 0) return
-
-  if (renderTasks.has(pageNum)) {
-    try { renderTasks.get(pageNum).cancel() } catch { /* ignore */ }
-    renderTasks.delete(pageNum)
-  }
+  if (pendingRenders.has(pageNum)) return
+  const doc = pdfDoc
+  const request = {}
+  pendingRenders.set(pageNum, request)
+  const isCurrent = () => pdfDoc === doc && canvasRefs.get(pageNum) === canvas
+    && pendingRenders.get(pageNum) === request
+  let task: any = null
 
   try {
-    const page = await pdfDoc.getPage(pageNum)
+    const page = await doc.getPage(pageNum)
+    if (!isCurrent()) return
     const dpr = Number(window.devicePixelRatio || 1)
     const renderViewport = page.getViewport({ scale: BASE_RENDER_SCALE })
 
@@ -225,10 +234,10 @@ async function renderPage(pageNum: number) {
     const ctx = canvas.getContext('2d')!
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-    const task = page.render({ canvasContext: ctx, viewport: renderViewport })
+    task = page.render({ canvasContext: ctx, viewport: renderViewport })
     renderTasks.set(pageNum, task)
     await task.promise
-    renderTasks.delete(pageNum)
+    if (!isCurrent()) return
     renderedPages.add(pageNum)
 
     const annotationCanvas = annotationCanvasRefs.get(pageNum)
@@ -248,9 +257,12 @@ async function renderPage(pageNum: number) {
       resizeCanvases(props.scale)
     }
   } catch (e: any) {
-    if (e?.name !== 'RenderingCancelledException') {
+    if (isCurrent() && e?.name !== 'RenderingCancelledException') {
       console.warn('Render error:', e?.message || e)
     }
+  } finally {
+    if (pendingRenders.get(pageNum) === request) pendingRenders.delete(pageNum)
+    if (task && renderTasks.get(pageNum) === task) renderTasks.delete(pageNum)
   }
 }
 
@@ -290,6 +302,7 @@ function cancelAllRenders() {
     try { task.cancel() } catch { /* ignore */ }
   }
   renderTasks.clear()
+  pendingRenders.clear()
   if (resizeRafId) {
     cancelAnimationFrame(resizeRafId)
     resizeRafId = 0
@@ -608,8 +621,11 @@ function handleAnnotationLeave(_event: MouseEvent) {
   }
 }
 
+let pdfLoadGeneration = 0
 async function loadPDF() {
   if (!props.rawFile) return
+  const generation = ++pdfLoadGeneration
+  const input = props.rawFile
 
   loading.value = true
   error.value = ''
@@ -618,8 +634,9 @@ async function loadPDF() {
 
   try {
     // 拷贝一份，避免上层 ArrayBuffer 被 transfer 后失效
-    const data = props.rawFile.slice(0)
+    const data = input.slice(0)
     const doc = await pdfjsLib.getDocument({ data }).promise
+    if (generation !== pdfLoadGeneration) { await doc.destroy(); return }
     pdfDoc = doc
     totalPages.value = doc.numPages
     basePagesHeight = 0
@@ -627,10 +644,13 @@ async function loadPDF() {
 
     await ensurePageMetrics()
     await nextTick()
+    if (generation !== pdfLoadGeneration) return
     // 首屏只渲可见区
     checkVisiblePages()
     resizeCanvases(props.scale)
+    emit('ready', input)
   } catch (err: any) {
+    if (generation !== pdfLoadGeneration) return
     error.value = '加载失败：' + (err?.message || String(err))
     loading.value = false
   }
@@ -660,12 +680,33 @@ function scrollToPage(pageNum: number) {
 }
 
 onBeforeUnmount(() => {
+  pdfLoadGeneration++
   destroyPdf()
 })
 
+function getProgressScroller(): HTMLElement | null {
+  const wrapper = pagesWrapperRef.value
+  if (!wrapper) return null
+  // Some layouts let the reader's outer main element own the scrollbar.
+  return wrapper.scrollHeight > wrapper.clientHeight + 1 ? wrapper : wrapper.closest<HTMLElement>('.reader-main') ?? wrapper
+}
+
+function getProgressFraction(): number {
+  const el = getProgressScroller()
+  return el ? Math.max(0, Math.min(1, el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight))) : 0
+}
+
+function restoreProgress(fraction: number) {
+  const el = getProgressScroller()
+  if (el) el.scrollTop = Math.max(0, Math.min(1, fraction)) * Math.max(0, el.scrollHeight - el.clientHeight)
+  checkVisiblePages()
+}
+
 defineExpose({
   scrollToPage,
-  resizeCanvases
+  resizeCanvases,
+  getProgressFraction,
+  restoreProgress
 })
 </script>
 

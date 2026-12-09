@@ -8,6 +8,10 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "test": "node --import ./tests/register.mjs --test tests/*.test.mjs",
+    "test:browser": "node tests/browser-smoke.mjs",
+    "test:tts": "node tests/browser-tts.mjs",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
     "server": "node server/http-server.js",
@@ -97,6 +101,8 @@
     "electron": "^42.3.0",
     "electron-builder": "^26.8.1",
     "express": "^5.2.1",
+    "fake-indexeddb": "^6.2.9",
+    "playwright": "^1.65.2",
     "typescript": "~6.0.2",
     "vite": "^8.0.12",
     "vue-tsc": "^3.2.8"

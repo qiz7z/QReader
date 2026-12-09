@@ -60,6 +60,8 @@ export interface ProgressRecord {
   percentage: number
   updatedAt: number
   readingTime?: number // 累计阅读时长（秒）
+  positionMode?: 'scroll' | 'page' | 'pdf'
+  textAnchor?: { paragraph: number; offset: number }
 }
 
 export interface ReaderSettings {

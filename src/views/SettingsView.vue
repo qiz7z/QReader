@@ -116,15 +116,15 @@
         <div class="card-body">
           <div class="setting-item-vertical">
             <div class="setting-info">
-              <label>清除所有数据</label>
-              <p class="setting-desc danger-text">此操作将删除所有书籍、书签、笔记和进度数据，且不可撤销</p>
+              <label>清除当前游客数据</label>
+              <p class="setting-desc danger-text">此操作将删除当前游客的书籍、书签、笔记和进度数据，且不可撤销</p>
             </div>
             <button class="btn btn-danger" @click="handleClearAllData">
               <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="3 6 5 6 21 6"></polyline>
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
               </svg>
-              清除所有数据
+              清除当前游客数据
             </button>
           </div>
         </div>
@@ -139,6 +139,7 @@ import { useRouter } from 'vue-router'
 import { StorageService } from '@/services/StorageService'
 import { DEFAULT_SETTINGS } from '@/utils/settings'
 import type { ReaderSettings } from '@/types'
+import { flushAnnotationWrites } from '@/utils/annotationStorage'
 
 const router = useRouter()
 const settings = ref<ReaderSettings>({ ...DEFAULT_SETTINGS })
@@ -155,6 +156,7 @@ const saveSettings = async () => {
 
 const handleExportData = async () => {
   try {
+    await flushAnnotationWrites()
     const blob = await StorageService.getAllDataExport()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -189,17 +191,17 @@ const handleImportData = async (event: Event) => {
 }
 
 const handleClearAllData = async () => {
-  if (confirm('确定要清除所有数据吗？此操作不可撤销。')) {
+  if (confirm('确定要清除当前游客的所有数据吗？此操作不可撤销。')) {
     await StorageService.clearAllData()
     settings.value = { ...DEFAULT_SETTINGS }
-    alert('所有数据已清除')
+    alert('当前游客的数据已清除')
     window.location.reload()
   }
 }
 
 onMounted(async () => {
-  isOPFS.value = StorageService.isOPFS()
   const saved = await StorageService.getSettings()
+  isOPFS.value = StorageService.isOPFS()
   if (saved) {
     settings.value = { ...DEFAULT_SETTINGS, ...saved }
   }
