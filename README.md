@@ -11,7 +11,7 @@
 ![Vite](https://img.shields.io/badge/Vite-8.x-646cff)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
-[在线预览](#在线预览) • [功能特性](#功能特性) • [技术栈](#技术栈) • [快速开始](#快速开始) • [项目结构](#项目结构) • [开发指南](#开发指南)
+[下载最新版](https://github.com/qiz7z/QReader/releases/latest) • [功能特性](#功能特性) • [技术栈](#技术栈) • [快速开始](#快速开始) • [项目结构](#项目结构) • [开发指南](#开发指南)
 
 </div>
 
@@ -19,21 +19,19 @@
 
 ## 📖 项目简介
 
-电子书阅读器是一款纯前端单机版阅读应用，支持 **TXT、PDF、EPUB、MOBI、DOCX、Markdown** 等多种格式的电子书。所有数据存储在浏览器 OPFS (Origin Private File System) 中，不支持 OPFS 的浏览器自动降级到 IndexedDB。无需后端服务，保护用户隐私。后续可通过 Electron 打包为桌面应用。
-- 注：由于本人还在上学，平常没有太多时间，打包工作可能没有太多时间做，但是代码会持续更新，如果觉得有用，大家直接拿去用就行了。（release中已发布两个版本，欢迎🤗使用，并提出宝贵意见！）
-- 部分内容由AI生成，注意甄别🤭🤭
+QReader 是一款本地优先的电子书阅读应用，提供浏览器版和 Windows x64 桌面版，支持 **TXT、PDF、EPUB、MOBI、DOCX、Markdown**。书籍和阅读数据保存在当前设备；浏览器版优先使用 OPFS，不可用时自动回退到 IndexedDB，无需远程业务后端。Edge 在线朗读需要网络；下载本地语音包后可使用离线朗读。
 
 ### 核心优势
 
-- **完全离线**: 所有数据本地存储，无需联网
+- **本地优先**: 书籍和阅读数据保存在当前设备；Edge 在线朗读及语音包下载需要网络
 - **多格式支持**: 覆盖主流电子书格式
 - **功能完整**: 书签、笔记、高亮、进度管理
-- **轻量快速**: 基于 Vite 构建，启动秒开
-- **可扩展**: 支持后续打包为桌面应用
+- **中英双语**: 界面支持简体中文与 English 切换
+- **桌面版可用**: 提供 Windows x64 安装版和便携版
 
-### 🎬 演示视频
+### 📥 下载桌面版
 
-> 视频已上传至 [GitHub Release](https://github.com/qiz7z/reader_v0/releases)，可在 Release 页面下载观看。
+> 前往 [GitHub Releases](https://github.com/qiz7z/QReader/releases/latest) 下载最新版 Windows x64 安装包或便携版。
 ---
 
 ## ✨ 功能特性
@@ -48,7 +46,7 @@
 ### 📖 阅读体验
 - **多格式统一渲染**: TXT、PDF、EPUB、MOBI、DOCX、Markdown
 - **滚动模式**: 滚动阅读，底部功能栏显示时间/字数/章节号
-- **翻页模式**: 左右双栏翻页，键盘方向键支持，朗读时自动翻页追踪
+- **翻页模式**: TXT、EPUB、Markdown 支持左右双栏翻页、键盘方向键和朗读追踪
 - **全屏阅读**: 右下角浮动按钮一键切换全屏模式
 - **响应式布局**: 自适应窗口大小，移动端友好
 
@@ -71,9 +69,10 @@
 - **段落跳转**: 朗读时点击正文任意段落可跳转朗读位置
 
 ### ⚙️ 个性化设置
+- **中英双语界面**: 支持简体中文与 English 切换
 - **字体选择**: 12 种字体（默认、宋体、楷体、黑体、等宽、仿宋、魏碑、行楷、隶书、幼圆、琥珀、新宋）
 - **字号调节**: 5 档字号切换
-- **字重调节**: 5 档字重切换（多层阴影堆叠模拟加粗）
+- **字重调节**: 5 档字重切换（使用文本描边增强字重）
 - **行间距**: 5 档行间距调节
 - **主题切换**: 白天/夜间/护眼/羊皮卷 四种主题
 
@@ -89,7 +88,7 @@
 - 点击笔记跳转原文
 
 ### 🖊️ PDF 功能
-- **画笔标注**: Canvas 叠加层绘制，6 色选择 + 0.5-10mm 笔触粗细
+- **画笔标注**: Canvas 叠加层绘制，6 色选择 + 0.5-10px 笔触粗细
 - **荧光笔标注**: 半透明涂抹效果，4 种荧光色（黄、绿、粉、蓝）
 - **线条擦除**: 鼠标划过标注线条即擦除
 - **圈套擦除**: 画圈选区，射线法检测圈内标注并批量清除
@@ -150,6 +149,7 @@ MOBI 暂不支持 DRM 加密、KF8/AZW3 和 Huff/CDIC 压缩；遇到这些格�
 ### 安装依赖
 
 ```bash
+git clone https://github.com/qiz7z/QReader.git
 cd QReader
 npm install
 ```
@@ -188,7 +188,7 @@ npm run build
 npm run electron:build
 ```
 
-输出：`releases/QReader-1.2.5-Setup.exe`（NSIS 安装版）和 `releases/QReader-1.2.5.exe`（便携版）
+输出位于 `releases/`：`QReader-<version>-Setup.exe`（NSIS 安装版）和 `QReader-<version>.exe`（便携版）；版本号取自 `package.json`。
 
 ---
 
@@ -196,47 +196,25 @@ npm run electron:build
 
 ```
 QReader/
-├── public/                   # 静态资源
-│   ├── qreader-icon-transparent.png
-│   └── ...
+├── android/       # Capacitor Android 项目
+├── docs/          # 项目说明与 TTS 性能文档
+├── electron/      # Electron 主进程与启动页
+├── public/        # 图标、PDF.js worker 等静态资源
+├── scripts/       # 基准测试等脚本
+├── server/        # TTS 代理与本地语音服务
 ├── src/
-│   ├── components/           # 可复用组件
-│   │   ├── BookGrid.vue      # 书籍网格
-│   │   ├── ReaderCore.vue    # 阅读器核心
-│   │   ├── ReaderSidebar.vue # 阅读侧边栏
-│   │   └── UploadButton.vue  # 上传按钮
-│   ├── services/             # 业务服务层
-│   │   ├── parsers/          # 格式解析器
-│   │   │   ├── epubParser.ts
-│   │   │   ├── pdfParser.ts
-│   │   │   ├── docxParser.ts
-│   │   │   ├── markdownParser.ts
-│   │   │   ├── txtParser.ts
-│   │   │   └── mobiParser.ts
-│   │   ├── StorageService.ts # 存储服务 (OPFS/IndexedDB)
-│   │   └── db.ts             # 数据库实例
-│   ├── stores/               # Pinia 状态管理
-│   │   ├── library.ts        # 书库状态
-│   │   └── reader.ts         # 阅读状态
-│   ├── views/                # 页面组件
-│   │   ├── LibraryView.vue   # 书库页面
-│   │   ├── ReaderView.vue    # 阅读页面（含 TTS 朗读逻辑）
-│   │   └── SettingsView.vue  # 设置页面
-│   ├── types/                # TypeScript 类型定义
-│   ├── utils/                # 工具函数
-│   ├── App.vue
-│   └── main.ts
-├── server/
-│   ├── http-server.js        # TTS 代理服务器 (msedge-tts + 三层降级)
-│   └── local-tts.cjs         # 本地离线引擎 (sherpa-onnx: MeloTTS/Kokoro)
-├── electron/
-│   └── main.cjs              # Electron 主进程（含内嵌 TTS 服务器）
-├── releases/                 # 打包产物
-│   └── QReader-*.exe         # Windows 便携版
-├── index.html
+│   ├── components/
+│   ├── composables/
+│   ├── router/
+│   ├── services/  # 解析、存储、备份等
+│   ├── stores/
+│   ├── styles/
+│   ├── utils/
+│   └── views/
+├── tests/         # 自动化与浏览器回归测试
 ├── package.json
-├── vite.config.ts
-└── tsconfig.json
+├── capacitor.config.ts
+└── vite.config.ts
 ```
 
 ---
@@ -265,7 +243,7 @@ flowchart TB
     subgraph "服务层"
         J[FormatParserService 格式解析]
         K[StorageService 存储管理]
-        L[ReaderStateService 阅读状态]
+        L[ReadingSession 阅读会话]
     end
 
     subgraph "状态管理"
@@ -274,7 +252,7 @@ flowchart TB
     end
 
     subgraph "数据层"
-        O[(IndexedDB)]
+        O[(OPFS 主存储 / IndexedDB 降级)]
     end
 
     A --> D
@@ -307,7 +285,7 @@ sequenceDiagram
     participant UI as 界面组件
     participant Service as 服务层
     participant Store as 状态管理
-    participant DB as IndexedDB
+    participant DB as 本地存储（OPFS 优先，IndexedDB 降级）
 
     User->>UI: 上传电子书
     UI->>Service: FormatParserService.parse()
@@ -331,9 +309,12 @@ sequenceDiagram
 
 | 路由 | 页面 | 说明 |
 |------|------|------|
-| `/` | LibraryView | 书库首页 |
+| `/` | HomeView | 首页 |
+| `/library` | LibraryView | 书库 |
+| `/reader/:id` | 重定向到 `/book/:id` | 阅读页面兼容路由 |
 | `/book/:id` | ReaderView | 阅读页面 |
 | `/settings` | SettingsView | 设置页面 |
+| `/guest` | GuestView | 阅读空间选择 |
 
 ---
 
@@ -344,6 +325,8 @@ sequenceDiagram
 **主存储**: OPFS (Origin Private File System) - 浏览器原生文件系统 API
 
 **降级方案**: IndexedDB (Dexie.js) - 当浏览器不支持 OPFS 时自动切换
+
+默认阅读空间使用 OPFS 根目录；其他阅读空间的数据位于 `profiles/{profileId}/` 下，各自隔离。以下目录结构适用于每个阅读空间。
 
 ### OPFS 存储结构
 
@@ -362,21 +345,23 @@ OPFS 根目录/
 │   └── {bookId}.json
 ├── pdf-annotations/    # PDF 标注
 │   └── {bookId}.json
-└── settings.json       # 全局设置
+└── settings.json       # 当前阅读空间的设置
 ```
 
 ### IndexedDB 结构（降级时使用）
 
-数据库名：`EbookReaderDB`
+默认空间数据库名为 `EbookReaderDB`；其他阅读空间使用独立数据库。当前表结构：
 
 ```typescript
 {
   books: 'id, title, format, updatedAt',        // 书籍元数据
   parsedBooks: 'bookId',                        // 解析后的内容
-  bookmarks: '++id, bookId, chapterId',         // 书签记录
-  notes: '++id, bookId, chapterId',             // 笔记记录
+  bookmarks: '++id, bookId, chapterId, createdAt', // 书签记录
+  notes: '++id, bookId, chapterId, selectedText, createdAt', // 笔记记录
   progress: 'bookId',                           // 阅读进度
-  settings: 'key'                               // 用户设置
+  settings: 'key',                              // 用户设置
+  pdfAnnotations: '++id, bookId, pageNum, createdAt', // PDF 标注记录
+  pdfAnnotationFiles: 'fileId'                  // 按 PDF 文件保存的标注
 }
 ```
 
@@ -462,6 +447,10 @@ npm test
 
 # 浏览器回归（独立书库，默认使用已安装的 Microsoft Edge）
 npm run test:browser
+
+# PDF 阅读与绘制回归
+npm run test:pdf
+
 # 响应式布局、键盘操作、主题与设置同步
 npm run test:ui
 
@@ -507,7 +496,7 @@ npm run build
 npm run electron:build
 ```
 
-输出：`releases/QReader-1.2.5-Setup.exe`（NSIS 安装版）和 `releases/QReader-1.2.5.exe`（便携版）
+输出位于 `releases/`：`QReader-<version>-Setup.exe`（NSIS 安装版）和 `QReader-<version>.exe`（便携版）；版本号取自 `package.json`。
 
 Electron 版本集成了 TTS 代理服务器，朗读功能开箱即用。
 
@@ -552,7 +541,7 @@ Electron 版本集成了 TTS 代理服务器，朗读功能开箱即用。
 
 ### Q: 数据会丢失吗？
 
-A: 数据存储在浏览器 OPFS 中，支持原子写入，比 IndexedDB 更可靠。但清除浏览器网站数据仍会删除 OPFS 数据。建议定期使用**导出功能**备份重要书籍。
+A: 数据保存在当前阅读空间的设备本地存储中，浏览器优先使用 OPFS，不支持时回退到 IndexedDB。清除浏览器网站数据仍可能删除本地数据，建议定期使用**导出功能**备份重要书籍。
 
 ### Q: 支持多大的文件？
 
@@ -596,7 +585,7 @@ A: 正常。Electron 版本在主进程中集成了 TTS 代理服务器，无需
 
 > 以下是本项目自 2026-05-13 创建以来的全部变更记录，按功能类别组织。
 >
-> 完整 Git 历史：[GitHub Commits](https://github.com/qiz7z/reader_v0/commits)
+> 完整 Git 历史：[GitHub Commits](https://github.com/qiz7z/QReader/commits)
 
 ### ✨ 朗读 (TTS)
 
@@ -824,8 +813,8 @@ MIT License
 
 ## 📮 联系方式
 
-- 项目仓库：[GitHub](https://github.com/qiz7z/reader_v0)
-- 问题反馈：[Issues](https://github.com/qiz7z/reader_v0/issues)
+- 项目仓库：[GitHub](https://github.com/qiz7z/QReader)
+- 问题反馈：[Issues](https://github.com/qiz7z/QReader/issues)
 
 ---
 

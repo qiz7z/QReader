@@ -4,14 +4,14 @@
 
 <div align="center">
 
-A web-based single-page ebook reader supporting multiple formats including TXT, PDF, EPUB, MOBI, DOCX, and Markdown.
+A local-first ebook reader for browsers and Windows desktop, supporting TXT, PDF, EPUB, MOBI, DOCX, and Markdown.
 
 ![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178c6)
 ![Vite](https://img.shields.io/badge/Vite-8.x-646cff)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
-[Online Demo](#online-demo) • [Features](#features) • [Tech Stack](#tech-stack) • [Quick Start](#quick-start) • [Project Structure](#project-structure) • [Developer Guide](#developer-guide)
+[Download latest](https://github.com/qiz7z/QReader/releases/latest) • [Features](#features) • [Tech Stack](#tech-stack) • [Quick Start](#quick-start) • [Project Structure](#project-structure) • [Developer Guide](#developer-guide)
 
 </div>
 
@@ -19,21 +19,19 @@ A web-based single-page ebook reader supporting multiple formats including TXT, 
 
 ## 📖 Introduction
 
-Ebook Reader is a pure frontend single-page application that supports multiple ebook formats. All data is stored locally in browser OPFS (Origin Private File System), with automatic fallback to IndexedDB for unsupported browsers. No backend required, ensuring privacy. Can be packaged as a desktop app via Electron.
-- Note: Since I am still pursuing a master's degree, I don't have much time, so there may not be much time to package the work, but the code will continue to be updated. If you find it useful, you can just use it directly. (Two versions have been released in the release section, welcome 🤗 to use and provide valuable feedback!)
-- Some content is AI-generated, please verify carefully 🤭🤭
+QReader is a local-first ebook reader available as a browser app and a Windows x64 desktop app. It supports **TXT, PDF, EPUB, MOBI, DOCX, and Markdown**. Books and reading data stay on the current device; the browser app uses OPFS first and falls back to IndexedDB. No remote business backend is required. Edge read-aloud needs an internet connection; local read-aloud works offline after downloading a voice pack.
 
 ### Core Advantages
 
-- **Fully Offline**: All data stored locally, no internet required
+- **Local-first**: Books and reading data stay on this device; Edge TTS and voice-pack downloads require internet
 - **Multi-Format Support**: Covers mainstream ebook formats
 - **Complete Features**: Bookmarks, notes, highlights, progress tracking
-- **Lightweight & Fast**: Vite-powered, instant startup
-- **Extensible**: Supports future desktop app packaging
+- **Bilingual UI**: Switch between Simplified Chinese and English
+- **Desktop App Available**: Windows x64 installer and portable build
 
-### 🎬 Demo Video
+### 📥 Download the Desktop App
 
-> The demo video is available on [GitHub Release](https://github.com/qiz7z/reader_v0/releases) for download.
+> Download the latest Windows x64 installer or portable build from [GitHub Releases](https://github.com/qiz7z/QReader/releases/latest).
 
 ---
 
@@ -41,7 +39,7 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 
 ### 📚 Library Management
 - Upload local ebook files
-- Grid/list view of all books
+- Grid view of all books
 - Display cover, title, author, file size, reading time
 - Delete books (cascade delete bookmarks and notes)
 - **Editorial reading workspace**: Calm typography, clear navigation and curated cover display
@@ -50,14 +48,15 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 - Unified rendering for multiple formats
 - Page navigation (prev/next)
 - Reading progress display (percentage/page number)
-- **TXT Live Info Bar**: Real-time clock and word count (read/total) at bottom-left, visible in both fullscreen and normal modes
-- **Page Flip Mode**: Left-right dual-column layout with auto page turn during read aloud
+- **Reading Info Bar**: Live clock, read/total word count, and chapter status in scroll mode; hidden when the reader UI is hidden
+- **Page Flip Mode**: Available for TXT, EPUB, and Markdown, with dual-column layout and auto page turn during read aloud
 - Responsive layout, adaptive to window size
 
 ### ⚙️ Personalized Settings
+- **Bilingual UI**: Switch between Simplified Chinese and English
 - **Font Size**: 5-level font size adjustment
-- **Font Weight**: 5-level font weight (multi-layer shadow stacking, Windows optimized)
-- **Theme Switch**: Light/Dark/Green mode
+- **Font Weight**: 5-level font weight adjustment using text stroke
+- **Theme Switch**: Light/Dark/Green/Parchment modes
 - **Reading Settings**: Line spacing, margins, font family
 
 ### 🔖 Bookmark Management
@@ -94,7 +93,7 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 - Click note to jump to original text
 
 ### 🖊️ PDF Features
-- **Pen Annotation**: Canvas overlay with 6 colors, 0.5-10mm stroke width
+- **Pen Annotation**: Canvas overlay with 6 colors, 0.5-10px stroke width
 - **Highlighter Annotation**: Semi-transparent painting effect, 4 fluorescent colors (yellow, green, pink, blue), 10-40px stroke width
 - **Line Erase**: Swipe across annotation strokes to erase (segment distance detection)
 - **Lasso Erase**: Draw a loop, ray-casting detection to batch erase annotations inside
@@ -150,7 +149,8 @@ DRM encryption, KF8/AZW3 and Huff/CDIC compression are currently unsupported. Co
 ### Install Dependencies
 
 ```bash
-cd workspace
+git clone https://github.com/qiz7z/QReader.git
+cd QReader
 npm install
 ```
 
@@ -185,63 +185,26 @@ Build output directory: `dist/`
 ## 📁 Project Structure
 
 ```
-ebook-reader/
-├── .monkeycode/              # Project specs and docs
-│   ├── docs/                 # Documentation
-│   │   ├── ARCHITECTURE.md   # Architecture design
-│   │   ├── INTERFACES.md     # Interface definitions
-│   │   └── DEVELOPER_GUIDE.md # Developer guide
-│   └── specs/                # Feature specs
-│       └── ebook-reader/
-│           ├── requirements.md # Requirements
-│           ├── design.md     # Technical design
-│           └── tasklist.md   # Task list
-├── public/                   # Static assets
-│   ├── favicon.svg
-│   └── icons.svg
+QReader/
+├── android/       # Capacitor Android project
+├── docs/          # Project notes and TTS performance guide
+├── electron/      # Electron main process and splash screen
+├── public/        # Icons, PDF.js worker, and static assets
+├── scripts/       # Benchmark and utility scripts
+├── server/        # TTS proxy and local voice services
 ├── src/
-│   ├── assets/               # Assets (images, styles)
-│   ├── components/           # Reusable components
-│   │   ├── AppLayout.vue     # App layout
-│   │   ├── BookGrid.vue      # Book grid
-│   │   ├── Pagination.vue    # Pagination
-│   │   ├── ReaderCore.vue    # Reader core
-│   │   ├── ReaderSidebar.vue # Reader sidebar
-│   │   ├── ReaderToolbar.vue # Reader toolbar
-│   │   ├── SearchBar.vue     # Search bar
-│   │   ├── Toast.vue         # Toast
-│   │   └── UploadButton.vue  # Upload button
-│   ├── router/               # Router config
-│   │   └── index.ts
-│   ├── services/             # Business logic layer
-│   │   ├── parsers/          # Format parsers
-│   │   │   ├── epubParser.ts
-│   │   │   ├── pdfParser.ts
-│   │   │   ├── docxParser.ts
-│   │   │   ├── markdownParser.ts
-│   │   │   ├── txtParser.ts
-│   │   │   └── mobiParser.ts
-│   │   ├── db.ts             # Database instance
-│   │   ├── FormatParserService.ts # Parser service
-│   │   └── StorageService.ts # Storage service
-│   ├── stores/               # State management
-│   │   ├── library.ts        # Library state
-│   │   └── reader.ts         # Reader state
-│   ├── types/                # TypeScript type definitions
-│   │   └── index.ts
-│   ├── utils/                # Utility functions
-│   │   └── settings.ts
-│   ├── views/                # Page components
-│   │   ├── LibraryView.vue   # Library page
-│   │   ├── ReaderView.vue    # Reader page
-│   │   └── SettingsView.vue  # Settings page
-│   ├── App.vue               # Root component
-│   ├── main.ts               # Entry point
-│   └── style.css             # Global styles
-├── index.html                # HTML entry
-├── package.json              # Dependencies
-├── tsconfig.json             # TypeScript config
-└── vite.config.ts            # Vite config
+│   ├── components/
+│   ├── composables/
+│   ├── router/
+│   ├── services/  # Parsing, storage, backup, and more
+│   ├── stores/
+│   ├── styles/
+│   ├── utils/
+│   └── views/
+├── tests/         # Automated and browser regression tests
+├── package.json
+├── capacitor.config.ts
+└── vite.config.ts
 ```
 
 ---
@@ -270,7 +233,7 @@ flowchart TB
     subgraph "Service Layer"
         J[FormatParserService]
         K[StorageService]
-        L[ReaderStateService]
+        L[ReadingSession]
     end
 
     subgraph "State Management"
@@ -279,7 +242,7 @@ flowchart TB
     end
 
     subgraph "Data Layer"
-        O[(IndexedDB)]
+        O[(OPFS primary / IndexedDB fallback)]
     end
 
     A --> D
@@ -312,7 +275,7 @@ sequenceDiagram
     participant UI as UI Component
     participant Service as Service Layer
     participant Store as State Store
-    participant DB as IndexedDB
+    participant DB as Local storage (OPFS first, IndexedDB fallback)
 
     User->>UI: Upload ebook
     UI->>Service: FormatParserService.parse()
@@ -336,9 +299,12 @@ sequenceDiagram
 
 | Route | Page | Description |
 |-------|------|-------------|
-| `/` | LibraryView | Library home |
+| `/` | HomeView | Home page |
+| `/library` | LibraryView | Library |
+| `/reader/:id` | Redirects to `/book/:id` | Reader route alias |
 | `/book/:id` | ReaderView | Reader page |
 | `/settings` | SettingsView | Settings page |
+| `/guest` | GuestView | Reading-space selection |
 
 ---
 
@@ -349,6 +315,8 @@ sequenceDiagram
 **Primary**: OPFS (Origin Private File System) - Browser native File System API
 
 **Fallback**: IndexedDB (Dexie.js) - Automatic fallback when OPFS is unsupported
+
+The default reading space uses the OPFS root. Other spaces are isolated under `profiles/{profileId}/` and use the same directory layout.
 
 ### OPFS Storage Structure
 
@@ -367,21 +335,23 @@ OPFS Root/
 │   └── {bookId}.json
 ├── pdf-annotations/    # PDF annotations
 │   └── {bookId}.json
-└── settings.json       # Global settings
+└── settings.json       # Settings for the current reading space
 ```
 
 ### IndexedDB Schema (Fallback)
 
-Database name: `EbookReaderDB`
+The default space uses `EbookReaderDB`; other reading spaces use separate databases. Current tables:
 
 ```typescript
 {
   books: 'id, title, format, updatedAt',        // Book metadata
   parsedBooks: 'bookId',                        // Parsed content
-  bookmarks: '++id, bookId, chapterId',         // Bookmarks
-  notes: '++id, bookId, chapterId',             // Notes
+  bookmarks: '++id, bookId, chapterId, createdAt', // Bookmarks
+  notes: '++id, bookId, chapterId, selectedText, createdAt', // Notes
   progress: 'bookId',                           // Reading progress
-  settings: 'key'                               // User settings
+  settings: 'key',                              // User settings
+  pdfAnnotations: '++id, bookId, pageNum, createdAt', // PDF annotations
+  pdfAnnotationFiles: 'fileId'                  // Annotations keyed by PDF file
 }
 ```
 
@@ -468,6 +438,10 @@ npm test
 
 # Browser regression tests (isolated library; requires Microsoft Edge)
 npm run test:browser
+
+# PDF reading and drawing regression tests
+npm run test:pdf
+
 # Responsive layouts, keyboard interactions, themes and settings synchronization
 npm run test:ui
 
@@ -514,7 +488,7 @@ npm run electron:build:nsis       # Installer only
 npm run electron:build:portable   # Portable only
 ```
 
-Output: `releases/QReader-1.2.5-Setup.exe` (NSIS installer) and `releases/QReader-1.2.5.exe` (Portable)
+Artifacts are written to `releases/`: `QReader-<version>-Setup.exe` (NSIS installer) and `QReader-<version>.exe` (portable build). The version comes from `package.json`.
 
 The Electron version has built-in TTS proxy, plus falls back to system voice.
 
@@ -559,7 +533,7 @@ The Electron version has built-in TTS proxy, plus falls back to system voice.
 
 ### Q: Will my data be lost?
 
-A: Data is stored in browser OPFS, which supports atomic writes and is more reliable than IndexedDB. However, clearing browser site data will still delete OPFS data. Consider using the **Export** feature to backup important books regularly.
+A: Data is stored locally in the current reading space. The browser app prefers OPFS and falls back to IndexedDB when OPFS is unavailable. Clearing browser site data may still delete local data, so use the **Export** feature to back up important books regularly.
 
 ### Q: What's the max file size supported?
 
@@ -603,7 +577,7 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 
 > Below is the complete changelog since the project's creation on 2026-05-13, organized by feature category.
 >
-> Full Git history: [GitHub Commits](https://github.com/qiz7z/reader_v0/commits)
+> Full Git history: [GitHub Commits](https://github.com/qiz7z/QReader/commits)
 
 ### ✨ Read Aloud (TTS)
 
@@ -828,8 +802,8 @@ MIT License
 
 ## 📮 Contact
 
-- Repository: [GitHub](https://github.com/qiz7z/reader_v0)
-- Issues: [Issue Tracker](https://github.com/qiz7z/reader_v0/issues)
+- Repository: [GitHub](https://github.com/qiz7z/QReader)
+- Issues: [Issue Tracker](https://github.com/qiz7z/QReader/issues)
 
 ---
 
