@@ -3,13 +3,12 @@ import msedgeTTS from 'msedge-tts';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const localTTS = require('./local-tts.cjs');
-const { handleGpuRequest } = require('./tts-gpu-http.cjs');
+const { createTtsHttpHandler } = require('./tts-http.cjs');
 
 const { MsEdgeTTS, OUTPUT_FORMAT } = msedgeTTS;
 
 const PORT = 3004;
 const REQUEST_TIMEOUT = 15000; // 15s 超时
-const MAX_BODY_SIZE = 1024 * 1024; // 请求体上限 1MB，防止恶意大包耗尽内存
 
 // 三层架构第 2 层：本地离线引擎的默认音色（Edge 失败时按此顺序降级）
 function pickLocalFallback() {
@@ -98,163 +97,10 @@ async function synthesizeAny(text, voice, rate, volume, pitch) {
 
 const PROXY = process.env.TTS_PROXY || ''; // msedge-tts 直连稳定，代理仅在显式配置时提示
 
-const server = http.createServer(async (req, res) => {
-  // CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(200);
-    res.end();
-    return;
-  }
-
-  if (await handleGpuRequest(req, res, localTTS)) return;
-
-  // 健康检查
-  if (req.url === '/api/health' && req.method === 'GET') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', proxy: PROXY || 'none', timestamp: new Date().toISOString() }));
-    return;
-  }
-
-  // TTS 批量合成（一次请求合成多句，减少连接开销）
-  if (req.url === '/api/tts/batch' && req.method === 'POST') {
-    let body = '';
-    let oversized = false;
-    req.on('data', chunk => {
-      body += chunk.toString();
-      if (body.length > MAX_BODY_SIZE) { oversized = true; req.destroy(); }
-    });
-
-    req.on('end', async () => {
-      try {
-        const { sentences, voice = 'zh-CN-XiaoxiaoNeural', rate = '+0%', volume = '+0%', pitch = '+0Hz' } = JSON.parse(body);
-
-        if (!sentences || !Array.isArray(sentences) || sentences.length === 0) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: '缺少 sentences 参数或为空数组' }));
-          return;
-        }
-
-        // 拼接所有句子
-        const combinedText = sentences
-          .map(s => typeof s === 'string' ? s.replace(/<[^>]*>/g, ' ').trim() : '')
-          .filter(s => s.length > 0)
-          .join('\n');
-
-        if (!combinedText) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: '所有句子均为空' }));
-          return;
-        }
-
-        console.log(`[TTS] 批量请求: ${sentences.length}句, voice=${voice}, rate=${rate}, total=${combinedText.length}字`);
-
-        const { buffer: audioBuffer, contentType, engine } = await synthesizeAny(combinedText, voice, rate, volume, pitch);
-
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Content-Length': audioBuffer.length,
-          'X-TTS-Engine': engine,
-          'Cache-Control': 'no-cache'
-        });
-        res.end(audioBuffer);
-        console.log(`[TTS] 批量完成: ${audioBuffer.length} bytes (${engine})`);
-      } catch (error) {
-        console.error('[TTS Batch] 错误:', error.message);
-        const statusCode = error.code === 'NO_LOCAL' ? 503 : (error.message === 'TTS 合成超时' ? 504 : 500);
-        res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message, code: error.code || null }));
-      }
-    });
-    return;
-  }
-
-  // 本地离线语音包状态（三层架构第 2 层）
-  if (req.url === '/api/tts/local/status' && req.method === 'GET') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(localTTS.getStatus()));
-    return;
-  }
-
-  // 下载本地语音包（后台执行，用 status 轮询结果）
-  if (req.url === '/api/tts/local/download' && req.method === 'POST') {
-    let body = '';
-    req.on('data', c => { body += c.toString(); });
-    req.on('end', async () => {
-      try {
-        const { model } = JSON.parse(body);
-        if (!['melo', 'kokoro'].includes(model)) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: '无效模型名，仅支持 melo / kokoro' }));
-          return;
-        }
-        const r = await localTTS.downloadModel(model);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(r));
-      } catch (error) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: '启动下载失败', message: error.message }));
-      }
-    });
-    return;
-  }
-
-  // TTS 单句合成（兼容旧版本）
-  if (req.url === '/api/tts' && req.method === 'POST') {
-    let body = '';
-    let oversized = false;
-    req.on('data', chunk => {
-      body += chunk.toString();
-      if (body.length > MAX_BODY_SIZE) { oversized = true; req.destroy(); }
-    });
-
-    req.on('end', async () => {
-      try {
-        const { text, voice = 'zh-CN-XiaoxiaoNeural', rate = '+0%', volume = '+0%', pitch = '+0Hz' } = JSON.parse(body);
-
-        if (!text || typeof text !== 'string') {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: '缺少 text 参数' }));
-          return;
-        }
-
-        const cleanText = text.replace(/<[^>]*>/g, ' ').trim();
-        if (!cleanText) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: '文本内容为空' }));
-          return;
-        }
-
-        console.log(`[TTS] 请求: voice=${voice}, rate=${rate}, text="${cleanText.substring(0, 50)}..."`);
-
-        // 统一入口：local: 直连本地引擎 / Edge 优先失败降级本地
-        const { buffer: audioBuffer, contentType, engine } = await synthesizeAny(cleanText, voice, rate, volume, pitch);
-
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Content-Length': audioBuffer.length,
-          'X-TTS-Engine': engine,
-          'Cache-Control': 'no-cache'
-        });
-        res.end(audioBuffer);
-        console.log(`[TTS] 完成: ${audioBuffer.length} bytes (${engine})`);
-      } catch (error) {
-        console.error('[TTS] 错误:', error.message);
-        const statusCode = error.code === 'NO_LOCAL' ? 503 : (error.message === 'TTS 合成超时' ? 504 : 500);
-        res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'TTS 合成失败', message: error.message, code: error.code || null }));
-      }
-    });
-    return;
-  }
-
-  // 404
-  res.writeHead(404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ error: 'Not found' }));
-});
+const server = http.createServer(createTtsHttpHandler({
+  localTTS, synthesizeAny,
+  health: () => ({ status: 'ok', proxy: PROXY || 'none' }),
+}));
 
 // 仅监听本机回环地址，避免局域网内其他设备访问 TTS 服务
 server.listen(PORT, '127.0.0.1', () => {

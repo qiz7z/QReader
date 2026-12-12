@@ -5,23 +5,23 @@
       <aside class="reader-sidebar" v-show="!uiHidden && showTocPanel" :style="{ width: sidebarWidth + 'px' }">
         <div class="sidebar-expanded">
           <div class="sidebar-header">
-            <h3>目录</h3>
-            <button @click="showTocPanel = false" title="收起" class="collapse-btn side-btn">
+            <h3>{{ t('目录') }}</h3>
+            <button @click="showTocPanel = false" :title="t('收起')" class="collapse-btn side-btn">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="15 18 9 12 15 6"></polyline>
               </svg>
             </button>
           </div>
           <div class="sidebar-content" :style="{ ...getFontWeightStyle(readerStore.fontWeight), fontFamily: fonts[readerStore.fontFamily]?.css || fonts[0].css }">
-            <div v-if="book?.content?.length" v-for="(ch, idx) in book.content" :key="ch.id || idx" class="toc-item" :class="{ active: currentChapter === idx }" @click="onTocClick(idx)">
+            <button v-if="book?.content?.length" v-for="(ch, idx) in book.content" :key="ch.id || idx" type="button" class="toc-item" :class="{ active: currentChapter === idx }" :aria-current="currentChapter === idx ? 'location' : undefined" @click="onTocClick(idx)">
               <svg class="toc-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="3" y1="7" x2="18" y2="7"></line>
                 <line x1="7" y1="14" x2="18" y2="14"></line>
                 <line x1="7" y1="20" x2="12" y2="20"></line>
               </svg>
               <span class="toc-title">{{ ch.title || `第 ${idx + 1} 章` }}</span>
-            </div>
-            <div v-else class="empty-text">暂无目录</div>
+            </button>
+            <div v-else class="empty-text">{{ t('暂无目录') }}</div>
           </div>
         </div>
       </aside>
@@ -31,28 +31,42 @@
 
   <!-- 主阅读区 -->
   <main class="reader-main" :class="{ 'page-mode': readerStore.readerMode === 'page' && pageModeAvailable }" ref="mainRef" @click="handleMainClick" @scroll.passive="schedulePositionSave">
+    <div v-if="bookLoading || bookError" class="reader-feedback" :aria-busy="bookLoading">
+      <p v-if="bookLoading" role="status">{{ t('正在打开书籍…') }}</p>
+      <template v-else>
+        <p role="alert">{{ bookError }}</p>
+        <div class="reader-feedback-actions">
+          <button type="button" @click.stop="loadBook(bookId)">{{ t('重试') }}</button>
+          <button type="button" @click.stop="goToLibrary">{{ t('返回书架') }}</button>
+        </div>
+      </template>
+    </div>
     <PdfReader
       ref="pdfReaderRef"
-      v-if="book && bookFormat === 'pdf'"
+      v-if="book && bookFormat === 'pdf' && !bookLoading"
       :raw-file="rawFile"
       :theme="readerStore.theme"
       :scale="pdfScale"
       :current-page="currentChapter"
       :annotation-mode="annotationMode"
       :annotations="pdfAnnotations"
-      :pen-color="penColor"
+      :pen-color="highlighterMode ? highlighterColor : penColor"
       :pen-width="penWidth"
       :eraser-mode="eraserMode"
       :highlighter-mode="highlighterMode"
       :highlighter-width="highlighterWidth"
       @annotations-change="handlePdfAnnotationsChange"
-      @erase-annotation="handleEraseAnnotation"
+      @erase-annotations="handleEraseAnnotations"
       @position-change="schedulePositionSave"
       @ready="onPdfReady"
     />
-    <div v-if="book && bookFormat === 'pdf'" class="pdf-controls-bar">
+    <div v-if="book && bookFormat === 'pdf' && !bookLoading" class="pdf-controls-bar">
+      <div v-if="pdfAnnotationLoadError" class="pdf-annotation-load-error" role="alert">
+        <span>{{ t('PDF 标注暂时无法读取，绘制已暂停；原有标注未作修改。') }}</span>
+        <button type="button" @click.stop="retryLoadPdfAnnotations" :aria-label="t('重试读取 PDF 标注')">{{ t('重试') }}</button>
+      </div>
       <div class="pdf-annotation-toolbar" :class="{ 'annotation-active': annotationMode }">
-        <button class="annotation-toggle-btn" :class="{ active: annotationMode }" @click.stop="toggleAnnotationMode" title="标注模式">
+        <button class="annotation-toggle-btn" :class="{ active: annotationMode }" :disabled="!!pdfAnnotationLoadError" :aria-pressed="annotationMode" :aria-label="t('标注模式')" @click.stop="toggleAnnotationMode" :title="t(pdfAnnotationLoadError ? '标注暂不可用' : '标注模式')">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 19l7-7 3 3-7 7-3-3z"></path>
             <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path>
@@ -64,7 +78,7 @@
         <template v-if="annotationMode">
           <!-- 画笔工具 + 颜色 -->
           <div class="annotation-divider"></div>
-          <button class="annotation-action-btn tool-btn" :class="{ active: !eraserMode && !highlighterMode }" @click.stop="eraserMode = ''; highlighterMode = false" title="画笔">
+          <button class="annotation-action-btn tool-btn" :class="{ active: !eraserMode && !highlighterMode }" :aria-pressed="!eraserMode && !highlighterMode" @click.stop="eraserMode = ''; highlighterMode = false" :title="t('画笔')" :aria-label="t('画笔')">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 20h9"/>
               <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
@@ -77,13 +91,15 @@
               class="annotation-color-btn"
               :class="{ active: penColor === color }"
               :style="{ background: color }"
+              :aria-label="t('画笔颜色 {color}', { color })"
+              :aria-pressed="penColor === color"
               @click.stop="penColor = color"
             ></button>
           </div>
           
           <!-- 荧光笔工具 + 颜色 -->
           <div class="annotation-divider"></div>
-          <button class="annotation-action-btn tool-btn highlighter-btn" :class="{ active: highlighterMode }" @click.stop="highlighterMode = !highlighterMode; eraserMode = ''" title="荧光笔">
+          <button class="annotation-action-btn tool-btn highlighter-btn" :class="{ active: highlighterMode }" :aria-pressed="highlighterMode" @click.stop="highlighterMode = !highlighterMode; eraserMode = ''" :title="t('荧光笔')" :aria-label="t('荧光笔')">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 21l1.5-5.5L17 3l4 4L8.5 19.5z"/>
               <path d="M3 21l2-2"/>
@@ -95,30 +111,32 @@
               v-for="color in highlighterColors" 
               :key="color"
               class="annotation-color-btn highlighter-color-btn"
-              :class="{ active: penColor === color }"
+              :aria-label="t('荧光笔颜色 {color}', { color })"
+              :aria-pressed="highlighterColor === color"
+              :class="{ active: highlighterColor === color }"
               :style="{ background: color }"
-              @click.stop="penColor = color"
+              @click.stop="highlighterColor = color"
             ></button>
           </div>
           
           <!-- 线宽调节 -->
           <div class="annotation-divider"></div>
           <div class="annotation-width">
-            <button class="width-btn" @click.stop="adjustPenWidth(-0.5)">−</button>
-            <span class="width-value">{{ highlighterMode ? highlighterWidth.toFixed(0) + 'px' : penWidth.toFixed(1) + 'mm' }}</span>
-            <button class="width-btn" @click.stop="adjustPenWidth(0.5)">+</button>
+            <button class="width-btn" :aria-label="t('减小画笔宽度')" @click.stop="adjustPenWidth(-0.5)">−</button>
+            <span class="width-value">{{ highlighterMode ? highlighterWidth.toFixed(0) : penWidth.toFixed(1) }}px</span>
+            <button class="width-btn" :aria-label="t('增大画笔宽度')" @click.stop="adjustPenWidth(0.5)">+</button>
           </div>
           
           <!-- 橡皮擦工具 -->
           <div class="annotation-divider"></div>
-          <button class="annotation-action-btn" :class="{ active: eraserMode === 'line' }" @click.stop="eraserMode = eraserMode === 'line' ? '' : 'line'; highlighterMode = false" title="线条擦除">
+          <button class="annotation-action-btn" :class="{ active: eraserMode === 'line' }" :aria-pressed="eraserMode === 'line'" @click.stop="eraserMode = eraserMode === 'line' ? '' : 'line'; highlighterMode = false" :title="t('线条擦除')" :aria-label="t('线条擦除')">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M20 20H8.5l-5-5a2 2 0 0 1 0-2.83l9-9a2 2 0 0 1 2.83 0l4.5 4.5"/>
               <path d="M11.5 14.5L16 10"/>
               <path d="M3 17l3 2.5"/>
             </svg>
           </button>
-          <button class="annotation-action-btn" :class="{ active: eraserMode === 'lasso' }" @click.stop="eraserMode = eraserMode === 'lasso' ? '' : 'lasso'; highlighterMode = false" title="圈套擦除">
+          <button class="annotation-action-btn" :class="{ active: eraserMode === 'lasso' }" :aria-pressed="eraserMode === 'lasso'" @click.stop="eraserMode = eraserMode === 'lasso' ? '' : 'lasso'; highlighterMode = false" :title="t('圈套擦除')" :aria-label="t('圈套擦除')">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3a9 9 0 1 1-7 15"/>
               <path d="M5 18a2 2 0 0 1 2-2"/>
@@ -128,7 +146,7 @@
           
           <!-- 清除全部 -->
           <div class="annotation-divider"></div>
-          <button class="annotation-action-btn danger-btn" @click.stop="clearAllAnnotations" title="清除全部">
+          <button class="annotation-action-btn danger-btn" @click.stop="clearAllAnnotations" :title="t('清除全部')" :aria-label="t('清除全部')">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 6h18"/>
               <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -137,21 +155,27 @@
               <line x1="14" y1="10" x2="14" y2="17"/>
             </svg>
           </button>
+          <span class="annotation-save-status" :class="{ 'save-error': annotationSaveState === 'error' }" role="status">{{ t(annotationSaveState === 'saving' ? '保存中' : annotationSaveState === 'error' ? '未保存' : '已保存') }}</span>
+          <button v-if="annotationSaveState === 'error'" class="annotation-retry" @click.stop="checkAnnotationSave" :aria-label="t('重试保存 PDF 标注')">{{ t('重试') }}</button>
         </template>
+        <div v-if="!annotationMode && annotationSaveState === 'error'" class="annotation-save-recovery" role="alert">
+          <span>{{ t('标注尚未保存') }}</span>
+          <button @click.stop="checkAnnotationSave" :aria-label="t('重试保存 PDF 标注')">{{ t('重试') }}</button>
+        </div>
       </div>
       
       <div class="annotation-zoom-divider"></div>
       
       <div class="pdf-zoom-controls">
-        <button class="zoom-btn" @click="adjustZoom(0.25)">+</button>
+        <button class="zoom-btn" :aria-label="t('放大 PDF')" @click="adjustZoom(0.25)">+</button>
         <div class="zoom-slider-wrap">
-          <input type="range" class="zoom-slider" min="0.5" max="2.7" step="0.05" :value="pdfScale" @input="onZoomInput" />
+          <input type="range" class="zoom-slider" :aria-label="t('PDF 缩放比例')" :aria-valuetext="`${Math.round(pdfScale * 100)}%`" min="0.5" max="2.7" step="0.05" :value="pdfScale" @input="onZoomInput" />
         </div>
-        <button class="zoom-btn" @click="adjustZoom(-0.25)">−</button>
+        <button class="zoom-btn" :aria-label="t('缩小 PDF')" @click="adjustZoom(-0.25)">−</button>
         <span class="zoom-label">{{ Math.round(pdfScale * 100) }}%</span>
       </div>
     </div>
-    <div v-else-if="book" class="reader-content-wrap" :class="{ 'page-mode': readerStore.readerMode === 'page' && pageModeAvailable }">
+    <div v-else-if="book && bookFormat !== 'pdf'" class="reader-content-wrap" :class="{ 'page-mode': readerStore.readerMode === 'page' && pageModeAvailable }">
       <!-- 滚动模式 -->
       <div
         v-if="readerStore.readerMode === 'scroll' || !pageModeAvailable"
@@ -173,11 +197,11 @@
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="15 18 9 12 15 6"></polyline>
             </svg>
-            <span>上一章</span>
+            <span>{{ t('上一章') }}</span>
           </button>
           <span class="chapter-end-divider"></span>
           <button class="chapter-end-btn" @click="nextChapter" :disabled="currentChapter >= (book?.content?.length || 1) - 1">
-            <span>下一章</span>
+            <span>{{ t('下一章') }}</span>
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
@@ -200,25 +224,25 @@
           </div>
         </div>
         <div class="page-nav-left-group">
-          <button class="nav-circle nav-chapter" @click.stop="prevChapter" :disabled="currentChapter <= 0" title="上一章" aria-label="上一章">
+          <button class="nav-circle nav-chapter" @click.stop="prevChapter" :disabled="currentChapter <= 0" :title="t('上一章')" :aria-label="t('上一章')">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="11 17 6 12 11 7"></polyline>
               <polyline points="18 17 13 12 18 7"></polyline>
             </svg>
           </button>
-          <button class="nav-circle nav-page" @click.stop="pagePrev" :disabled="pageNum <= 1 && currentChapter <= 0" title="上一页" aria-label="上一页">
+          <button class="nav-circle nav-page" @click.stop="pagePrev" :disabled="pageNum <= 1 && currentChapter <= 0" :title="t('上一页')" :aria-label="t('上一页')">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="15 18 9 12 15 6"></polyline>
             </svg>
           </button>
         </div>
         <div class="page-nav-right-group">
-          <button class="nav-circle nav-page" @click.stop="pageNext" :disabled="pageNum >= totalPageNum && currentChapter >= (book?.content?.length || 1) - 1" title="下一页" aria-label="下一页">
+          <button class="nav-circle nav-page" @click.stop="pageNext" :disabled="pageNum >= totalPageNum && currentChapter >= (book?.content?.length || 1) - 1" :title="t('下一页')" :aria-label="t('下一页')">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
           </button>
-          <button class="nav-circle nav-chapter" @click.stop="nextChapter" :disabled="currentChapter >= (book?.content?.length || 1) - 1" title="下一章" aria-label="下一章">
+          <button class="nav-circle nav-chapter" @click.stop="nextChapter" :disabled="currentChapter >= (book?.content?.length || 1) - 1" :title="t('下一章')" :aria-label="t('下一章')">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="13 17 18 12 13 7"></polyline>
               <polyline points="6 17 11 12 6 7"></polyline>
@@ -229,7 +253,7 @@
           <div class="indicator-left">
             <span class="info-time">{{ currentTime }}</span>
             <span class="info-divider">|</span>
-            <span class="info-progress">{{ wordsRead }} / {{ totalWords }} 字</span>
+            <span class="info-progress">{{ wordsRead }} / {{ totalWords }} {{ t('字') }}</span>
           </div>
           <div class="indicator-center">
             <span class="page-indicator-text">{{ pageNum }} / {{ totalPageNum }}</span>
@@ -252,7 +276,7 @@
         </div>
       </div>
 
-      <div v-else class="loading">加载中...</div>
+      <div v-else class="loading">{{ t('加载中...') }}</div>
     </div>
 
         <!-- 翻页模式右下角翻章按钮已移除，章节跳转统一在底部功能栏 -->
@@ -262,7 +286,7 @@
           <div class="info-left">
             <span class="info-time">{{ currentTime }}</span>
             <span class="info-divider">|</span>
-            <span class="info-progress">{{ wordsRead }} / {{ totalWords }} 字</span>
+          <span class="info-progress">{{ wordsRead }} / {{ totalWords }} {{ t('字') }}</span>
           </div>
           <div class="info-right">
             <span class="chapter-indicator" v-if="!isJumping" @click.stop="startJump">
@@ -290,69 +314,69 @@
           <button v-for="c in hlColors" :key="c" class="hl-color-btn" :class="{ active: hlSelectedColor === c }" :style="{ background: c }" @click="hlSelectedColor = c"></button>
         </div>
         <div class="hl-actions">
-          <button class="hl-btn hl-btn-note" @click="hlShowNoteInput = !hlShowNoteInput">{{ hlShowNoteInput ? '取消' : '笔记' }}</button>
-          <button class="hl-btn hl-btn-save" @click="saveHighlight">保存</button>
+          <button class="hl-btn hl-btn-note" @click="hlShowNoteInput = !hlShowNoteInput">{{ t(hlShowNoteInput ? '取消' : '笔记') }}</button>
+          <button class="hl-btn hl-btn-save" @click="saveHighlight">{{ t('保存') }}</button>
         </div>
         <div v-if="hlShowNoteInput" class="hl-note-input-wrap">
-          <textarea v-model="hlNoteInput" class="hl-note-input" placeholder="添加笔记..." rows="2"></textarea>
+          <textarea v-model="hlNoteInput" class="hl-note-input" :placeholder="t('添加笔记...')" rows="2"></textarea>
         </div>
       </div>
     </div>
 
     <!-- 底部控制栏 -->
-    <div class="bottom-bar" :class="{ hidden: uiHidden }" role="toolbar" aria-label="阅读控制" @click.stop>
-        <button type="button" class="bot-btn" @click="router.push('/')" title="返回首页" aria-label="返回首页">
+    <div class="bottom-bar" :class="{ hidden: uiHidden }" :inert="uiHidden" role="group" :aria-label="t('阅读控制')" @click.stop>
+        <button type="button" class="bot-btn" @click="router.push('/')" :title="t('返回首页')" :aria-label="t('返回首页')">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
-          <span class="bot-label">首页</span>
+          <span class="bot-label">{{ t('首页') }}</span>
         </button>
         <div class="bot-divider" aria-hidden="true"></div>
-        <button type="button" class="bot-btn" @click="showTocPanel=!showTocPanel" :class="{ active: showTocPanel }" title="目录" aria-label="目录" :aria-pressed="showTocPanel">
+        <button type="button" class="bot-btn" @click="showTocPanel=!showTocPanel" :class="{ active: showTocPanel }" :title="t('目录')" :aria-label="t('目录')" :aria-pressed="showTocPanel">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="5" x2="21" y2="5"/><line x1="3" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="21" y2="14"/><line x1="8" y1="19" x2="14" y2="19"/></svg>
-          <span class="bot-label">目录</span>
+          <span class="bot-label">{{ t('目录') }}</span>
         </button>
-        <button type="button" class="bot-btn" @click="toggleRight('annotations')" :class="{ active: rightPanel === 'annotations' }" title="划线笔记" aria-label="划线笔记" :aria-pressed="rightPanel === 'annotations'">
+        <button type="button" class="bot-btn" @click="toggleRight('annotations')" :class="{ active: rightPanel === 'annotations' }" :title="t('划线笔记')" :aria-label="t('划线笔记')" :aria-pressed="rightPanel === 'annotations'">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          <span class="bot-label">笔记</span>
+          <span class="bot-label">{{ t('笔记') }}</span>
         </button>
-        <button type="button" class="bot-btn" @click="toggleRight('bookmarks')" :class="{ active: rightPanel === 'bookmarks' }" title="书签" aria-label="书签" :aria-pressed="rightPanel === 'bookmarks'">
+        <button type="button" class="bot-btn" @click="toggleRight('bookmarks')" :class="{ active: rightPanel === 'bookmarks' }" :title="t('书签')" :aria-label="t('书签')" :aria-pressed="rightPanel === 'bookmarks'">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-          <span class="bot-label">书签</span>
+          <span class="bot-label">{{ t('书签') }}</span>
         </button>
-        <button type="button" class="bot-btn" @click="toggleRight('readAloud')" :class="{ active: rightPanel === 'readAloud', 'tts-playing': isReadAloudPlaying, 'tts-paused': isTtsActive && !isReadAloudPlaying }" title="朗读" aria-label="朗读" :aria-pressed="rightPanel === 'readAloud'">
+        <button type="button" class="bot-btn" @click="toggleRight('readAloud')" :class="{ active: rightPanel === 'readAloud', 'tts-playing': isReadAloudPlaying, 'tts-paused': isTtsActive && !isReadAloudPlaying }" :title="t('朗读')" :aria-label="t('朗读')" :aria-pressed="rightPanel === 'readAloud'">
           <svg v-if="isReadAloudPlaying" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
           <svg v-else viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-          <span class="bot-label">{{ isTtsActive && !isReadAloudPlaying ? '暂停' : '朗读' }}</span>
+          <span class="bot-label">{{ t(isTtsActive && !isReadAloudPlaying ? '暂停' : '朗读') }}</span>
         </button>
-        <button type="button" class="bot-btn" @click="toggleRight('shelf')" :class="{ active: rightPanel === 'shelf' }" title="书架" aria-label="书架" :aria-pressed="rightPanel === 'shelf'">
+        <button type="button" class="bot-btn" @click="toggleRight('shelf')" :class="{ active: rightPanel === 'shelf' }" :title="t('书架')" :aria-label="t('书架')" :aria-pressed="rightPanel === 'shelf'">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span class="bot-label">书架</span>
+          <span class="bot-label">{{ t('书架') }}</span>
         </button>
-        <button type="button" class="bot-btn" @click="toggleRight('settings')" :class="{ active: rightPanel === 'settings' }" title="设置" aria-label="设置" :aria-pressed="rightPanel === 'settings'">
+        <button type="button" class="bot-btn" @click="toggleRight('settings')" :class="{ active: rightPanel === 'settings' }" :title="t('设置')" :aria-label="t('设置')" :aria-pressed="rightPanel === 'settings'">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span class="bot-label">设置</span>
+          <span class="bot-label">{{ t('设置') }}</span>
         </button>
         <div class="bot-divider" aria-hidden="true"></div>
-        <button type="button" class="bot-btn" @click="toggleFullscreen" :title="isFullscreen ? '退出全屏' : '全屏阅读'" :aria-label="isFullscreen ? '退出全屏' : '全屏阅读'" :aria-pressed="isFullscreen">
+        <button type="button" class="bot-btn" @click="toggleFullscreen" :title="t(isFullscreen ? '退出全屏' : '全屏阅读')" :aria-label="t(isFullscreen ? '退出全屏' : '全屏阅读')" :aria-pressed="isFullscreen">
           <svg v-if="isFullscreen" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
           <svg v-else viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-          <span class="bot-label">{{ isFullscreen ? '退出' : '全屏' }}</span>
+          <span class="bot-label">{{ t(isFullscreen ? '退出' : '全屏') }}</span>
         </button>
       </div>
 
       <!-- 底部弹出面板 -->
       <transition name="panel-slide-up">
-        <div v-if="rightPanel" class="bottom-panel" :class="rightPanel" @click.stop>
+        <div v-if="rightPanel" ref="bottomPanelRef" class="bottom-panel" :class="rightPanel" role="region" aria-labelledby="reader-panel-title" @click.stop>
           <div class="bottom-panel-hd">
-            <span>{{ rightPanel === 'shelf' ? '书架' : rightPanel === 'readAloud' ? '朗读' : rightPanel === 'annotations' ? '划线笔记' : rightPanel === 'bookmarks' ? '书签' : '阅读设置' }}</span>
+            <span id="reader-panel-title">{{ t(rightPanel === 'shelf' ? '书架' : rightPanel === 'readAloud' ? '朗读' : rightPanel === 'annotations' ? '划线笔记' : rightPanel === 'bookmarks' ? '书签' : '阅读设置') }}</span>
             <div class="panel-hd-actions">
-              <button v-if="rightPanel === 'shelf'" class="shelf-goto-btn" @click="rightPanel=''; goToLibrary()" title="返回书架页面">
+              <button v-if="rightPanel === 'shelf'" class="shelf-goto-btn" @click="rightPanel=''; goToLibrary()" :title="t('返回书架页面')">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <line x1="19" y1="12" x2="5" y2="12"></line>
                   <polyline points="12 19 5 12 12 5"></polyline>
                 </svg>
-                <span>全部</span>
+                <span>{{ t('全部') }}</span>
               </button>
-              <button class="close-btn" @click="rightPanel = ''" aria-label="关闭面板">
+              <button class="close-btn" @click="rightPanel = ''" :aria-label="t('关闭面板')">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
@@ -380,8 +404,10 @@
 
             <!-- 书架 -->
             <div v-if="rightPanel === 'shelf'" class="shelf-panel">
-              <div v-if="shelfList.length" class="shelf-grid">
-                <div v-for="b in shelfList" :key="b.id" class="shelf-card" @click="openBook(b.id)">
+              <p v-if="shelfLoading" role="status">{{ t('正在加载书架…') }}</p>
+              <p v-if="shelfError" role="alert">{{ t(shelfError) }} <button @click="loadShelf">{{ t('重试') }}</button></p>
+              <div v-if="shelfList.length" class="shelf-grid" :aria-busy="shelfLoading">
+                <button v-for="b in shelfList" :key="b.id" class="shelf-card" type="button" :aria-label="t('打开 {title}', { title: b.title })" @click="openBook(b.id)">
                   <div class="shelf-cover-img">
                     <img :src="coverUrl(b.id, b.cover, b.title)" alt="" />
                     <span class="shelf-format-tag">{{ b.format.toUpperCase() }}</span>
@@ -397,11 +423,12 @@
                       <span v-if="b.progress?.readingTime" class="shelf-time">{{ formatShelfTime(b.progress.readingTime) }}</span>
                     </div>
                   </div>
-                </div>
+                </button>
               </div>
-              <div v-else class="empty-placeholder">
+              <p v-if="shelfTotal > 20" class="shelf-limit">{{ t('显示最近更新的 20 本；点击右上方返回书架查看全部 {count} 本。', { count: shelfTotal }) }}</p>
+              <div v-if="!shelfList.length && !shelfLoading && !shelfError" class="empty-placeholder">
                 <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-                <p>暂无书籍</p>
+                <p>{{ t('暂无书籍') }}</p>
               </div>
           </div>
 
@@ -409,43 +436,43 @@
             <div v-if="rightPanel === 'settings'" class="settings-panel">
               <div class="settings-grid">
                 <div class="panel-card">
-                  <div class="card-label">显示</div>
+                  <div class="card-label">{{ t('显示') }}</div>
                   <div class="setting-group">
-                    <label class="group-label">字体大小 <span class="group-value">{{ readerStore.fontSize }}</span></label>
+                    <label class="group-label">{{ t('字体大小') }} <span class="group-value">{{ readerStore.fontSize }}</span></label>
                     <div class="size-control">
-                      <button @click="readerStore.setFontSize(Math.max(1, readerStore.fontSize - 1))">−</button>
+                      <button :aria-label="t('减小字体')" :disabled="readerStore.fontSize <= 1" @click="readerStore.setFontSize(Math.max(1, readerStore.fontSize - 1))">−</button>
                       <div class="size-dots"><span v-for="i in 5" :key="i" class="dot" :class="{ active: i <= readerStore.fontSize }"></span></div>
-                      <button @click="readerStore.setFontSize(Math.min(5, readerStore.fontSize + 1))">+</button>
+                      <button :aria-label="t('增大字体')" :disabled="readerStore.fontSize >= 5" @click="readerStore.setFontSize(Math.min(5, readerStore.fontSize + 1))">+</button>
                     </div>
                   </div>
                   <div class="setting-group">
-                    <label class="group-label">字体粗细 <span class="group-value">{{ readerStore.fontWeight }}</span></label>
+                    <label class="group-label">{{ t('字体粗细') }} <span class="group-value">{{ readerStore.fontWeight }}</span></label>
                     <div class="size-control">
-                      <button @click="readerStore.setFontWeight(Math.max(1, readerStore.fontWeight - 1))">−</button>
+                      <button :aria-label="t('减小字重')" :disabled="readerStore.fontWeight <= 1" @click="readerStore.setFontWeight(Math.max(1, readerStore.fontWeight - 1))">−</button>
                       <div class="size-dots"><span v-for="i in 5" :key="i" class="dot" :class="{ active: i <= readerStore.fontWeight }"></span></div>
-                      <button @click="readerStore.setFontWeight(Math.min(5, readerStore.fontWeight + 1))">+</button>
+                      <button :aria-label="t('增大字重')" :disabled="readerStore.fontWeight >= 5" @click="readerStore.setFontWeight(Math.min(5, readerStore.fontWeight + 1))">+</button>
                     </div>
                   </div>
                   <div class="setting-group">
-                    <label class="group-label">行间距 <span class="group-value">{{ readerStore.lineHeight }}</span></label>
+                    <label class="group-label">{{ t('行间距') }} <span class="group-value">{{ readerStore.lineHeight }}</span></label>
                     <div class="size-control">
-                      <button @click="readerStore.setLineHeight(Math.max(1, readerStore.lineHeight - 1))">−</button>
+                      <button :aria-label="t('减小行距')" :disabled="readerStore.lineHeight <= 1" @click="readerStore.setLineHeight(Math.max(1, readerStore.lineHeight - 1))">−</button>
                       <div class="size-dots"><span v-for="i in 5" :key="i" class="dot" :class="{ active: i <= readerStore.lineHeight }"></span></div>
-                      <button @click="readerStore.setLineHeight(Math.min(5, readerStore.lineHeight + 1))">+</button>
+                      <button :aria-label="t('增大行距')" :disabled="readerStore.lineHeight >= 5" @click="readerStore.setLineHeight(Math.min(5, readerStore.lineHeight + 1))">+</button>
                     </div>
                   </div>
                 </div>
                 <div class="panel-card">
-                  <div class="card-label">排版</div>
+                  <div class="card-label">{{ t('排版') }}</div>
                   <div class="setting-group">
-                    <label class="group-label">阅读方式</label>
+                    <label class="group-label">{{ t('阅读方式') }}</label>
                     <div class="mode-switch">
-                      <button class="mode-btn" :class="{ active: readerStore.readerMode === 'scroll' }" @click="readerStore.setReaderMode('scroll')">滚动</button>
-                      <button class="mode-btn" :class="{ active: readerStore.readerMode === 'page' }" @click="readerStore.setReaderMode('page')" v-if="pageModeAvailable">翻页</button>
+                      <button class="mode-btn" :class="{ active: readerStore.readerMode === 'scroll' }" @click="readerStore.setReaderMode('scroll')">{{ t('滚动') }}</button>
+                      <button class="mode-btn" :class="{ active: readerStore.readerMode === 'page' }" @click="readerStore.setReaderMode('page')" v-if="pageModeAvailable">{{ t('翻页') }}</button>
                     </div>
                   </div>
                   <div class="setting-group">
-                    <label class="group-label">字体风格</label>
+                    <label class="group-label">{{ t('字体风格') }}</label>
                     <div class="font-family-grid">
                       <button v-for="f in fonts" :key="f.v" class="font-btn" :class="{ active: readerStore.fontFamily === f.v }" @click="readerStore.setFontFamily(f.v)" :style="{ fontFamily: f.css }">{{ f.l }}</button>
                     </div>
@@ -453,18 +480,18 @@
                 </div>
               </div>
               <div class="panel-card">
-                <div class="card-label">外观</div>
+                  <div class="card-label">{{ t('外观') }}</div>
                 <div class="setting-group">
-                  <label class="group-label">阅读主题</label>
+                  <label class="group-label">{{ t('阅读主题') }}</label>
                   <div class="theme-grid">
                     <button v-for="t in themes" :key="t.v" class="theme-btn" :class="{ active: readerStore.theme === t.v }" @click="readerStore.setTheme(t.v)">{{ t.l }}</button>
                   </div>
                 </div>
               </div>
               <div class="panel-card card-danger">
-                <div class="card-label">数据</div>
+                <div class="card-label">{{ t('数据') }}</div>
                 <div class="setting-group data-management">
-                  <button class="danger-btn" @click="handleClearAllData">清除所有数据</button>
+                  <button class="danger-btn" @click="handleClearAllData">{{ t('清除所有数据') }}</button>
                 </div>
               </div>
             </div>
@@ -472,8 +499,8 @@
             <!-- 划线笔记 -->
             <div v-if="rightPanel === 'annotations'" class="annotations-panel">
               <div v-if="allHighlights.length" class="annotations-filter">
-                <select v-model="annotationFilterChapter" class="annotation-filter-select">
-                  <option value="">全部章节 ({{ allHighlights.length }})</option>
+                <select v-model="annotationFilterChapter" class="annotation-filter-select" :aria-label="t('按章节筛选笔记')">
+                  <option value="">{{ t('全部章节 ({count})', { count: allHighlights.length }) }}</option>
                   <option v-for="ch in annotationChapters" :key="ch.id" :value="ch.id">{{ ch.title }} ({{ ch.count }})</option>
                 </select>
               </div>
@@ -481,8 +508,8 @@
                 <div v-for="hl in filteredHighlights" :key="hl.id" class="annotation-item">
                   <div class="annotation-hd">
                     <span class="annotation-color" :style="{ background: hl.highlightColor }"></span>
-                    <span class="annotation-chapter">{{ getChapterTitle(hl.chapterId) || '未知章节' }}</span>
-                    <button class="annotation-del" @click="deleteHighlight(hl.id)">
+                    <span class="annotation-chapter">{{ getChapterTitle(hl.chapterId) || t('未知章节') }}</span>
+                    <button class="annotation-del" :aria-label="t('删除笔记')" @click="deleteHighlight(hl.id)">
                       <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                   </div>
@@ -491,12 +518,12 @@
                 </div>
               </div>
               <div v-else-if="allHighlights.length && !filteredHighlights.length" class="empty-placeholder">
-                <p>当前章节无笔记</p>
+                <p>{{ t('当前章节无笔记') }}</p>
               </div>
               <div v-else class="empty-placeholder">
                 <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
-                <p>暂无划线笔记</p>
-                <p class="empty-hint">选中正文内容即可添加划线</p>
+                <p>{{ t('暂无划线笔记') }}</p>
+                <p class="empty-hint">{{ t('选中正文内容即可添加划线') }}</p>
               </div>
             </div>
 
@@ -505,7 +532,7 @@
               <div class="bookmarks-actions">
                 <button class="bm-add-btn" @click="addBookmark">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                  添加书签
+                  {{ t('添加书签') }}
                 </button>
               </div>
               <div v-if="bookmarks.length" class="bookmarks-list">
@@ -518,15 +545,15 @@
                   <div class="bookmark-info">
                     <div class="bookmark-title">{{ bm.title }}</div>
                   </div>
-                  <button class="bookmark-del" @click.stop="deleteBookmark(bm.id)">
+                  <button class="bookmark-del" :aria-label="t('删除书签')" @click.stop="deleteBookmark(bm.id)">
                     <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                   </button>
                 </div>
               </div>
               <div v-else class="empty-placeholder">
                 <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-                <p>暂无书签</p>
-                <p class="empty-hint">点击上方按钮添加书签</p>
+                <p>{{ t('暂无书签') }}</p>
+                <p class="empty-hint">{{ t('点击上方按钮添加书签') }}</p>
               </div>
             </div>
           </div>
@@ -569,15 +596,15 @@
 
     <div v-if="isFullscreen && showFullToc && book" class="full-toc-overlay" @click="showFullToc = false">
       <div class="full-toc" @click.stop>
-        <div class="full-toc-hd"><span>目录</span><button @click="showFullToc = false">关闭</button></div>
+        <div class="full-toc-hd"><span>{{ t('目录') }}</span><button @click="showFullToc = false">{{ t('关闭') }}</button></div>
         <div class="full-toc-bd" :style="{ ...getFontWeightStyle(readerStore.fontWeight), fontFamily: fonts[readerStore.fontFamily]?.css || fonts[0].css }">
-          <div v-for="(ch, idx) in book.content" :key="ch.id || idx" class="full-toc-item" :class="{ active: currentChapter === idx }" @click="currentChapter = idx; showFullToc = false">
+          <button v-for="(ch, idx) in book.content" :key="ch.id || idx" type="button" class="full-toc-item" :class="{ active: currentChapter === idx }" :aria-current="currentChapter === idx ? 'location' : undefined" @click="onTocClick(idx); showFullToc = false">
             <svg class="toc-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <line x1="3" y1="7" x2="18" y2="7"></line>
               <line x1="7" y1="14" x2="18" y2="14"></line>
               <line x1="7" y1="20" x2="12" y2="20"></line>
             </svg>{{ ch.title || `第 ${idx + 1} 章` }}
-          </div>
+          </button>
         </div>
       </div>
     </div>
@@ -586,27 +613,33 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { StorageService } from '@/services/StorageService'
 import { useReaderStore } from '@/stores/reader'
 import PdfReader from '@/components/PdfReader.vue'
-import ReadAloudPanel, { type PlaybackPhase, type AudioBufferProgress, type LocalTtsStatus } from '@/components/ReadAloudPanel.vue'
+import ReadAloudPanel, { type PlaybackPhase, type AudioBufferProgress } from '@/components/ReadAloudPanel.vue'
 import type { NoteRecord, BookmarkRecord, ParsedBook, ProgressRecord } from '@/types'
 import {
   getFileIdFromPdf,
   loadAnnotationsAsync,
   addAnnotation,
-  deleteAnnotation,
+  deleteAnnotations,
   clearAnnotations,
+  flushAnnotationWrites,
+  loadAnnotations,
   type PdfAnnotation
 } from '@/utils/annotationStorage'
 import { sanitizeBookHtml } from '@/utils/sanitize'
+import { ttsFetch } from '@/services/ttsClient'
 import { useReadingTime } from '@/composables/useReadingTime'
+import { useLocalTts } from '@/composables/useLocalTts'
 import { profileStorageKey } from '@/services/GuestService'
+import { useLocale } from '@/utils/i18n'
 
 const route = useRoute()
 const router = useRouter()
 const readerStore = useReaderStore()
+const { t } = useLocale()
 
 const goToLibrary = () => {
   router.push('/library')
@@ -625,6 +658,8 @@ function sanitizeChapterIfNeeded(ch: { id: string; content: string }) {
 }
 
 const book = ref<ParsedBook | null>(null)
+const bookLoading = ref(true)
+const bookError = ref('')
 const rawFile = ref<ArrayBuffer | null>(null)
 const bookFormat = ref('')
 const currentChapter = ref(0)
@@ -739,9 +774,42 @@ const pdfAnnotations = ref<PdfAnnotation[]>([])
 const penColors = ['#ff0000', '#00aa00', '#0066ff', '#ffaa00', '#9933ff', '#000000']
 const highlighterColors = ['#ffff00', '#00ff00', '#ff69b4', '#87ceeb'] // 荧光笔颜色
 const penColor = ref(penColors[0])
+const highlighterColor = ref(highlighterColors[0])
 const penWidth = ref(2.0)
 const highlighterWidth = ref(20) // 荧光笔宽度
 const currentFileId = ref('')
+const pdfAnnotationLoadError = ref(false)
+const annotationSaveState = ref<'saved' | 'saving' | 'error'>('saved')
+let annotationSaveGeneration = 0
+
+async function prepareToLeavePdf(): Promise<boolean> {
+  if (bookFormat.value !== 'pdf') return true
+  pdfReaderRef.value?.finishDrawing?.()
+  await nextTick()
+  try {
+    await flushAnnotationWrites()
+    annotationSaveState.value = 'saved'
+    return true
+  } catch {
+    annotationSaveState.value = 'error'
+    return false
+  }
+}
+
+onBeforeRouteLeave(prepareToLeavePdf)
+onBeforeRouteUpdate((to) => to.params.id === bookId.value ? true : prepareToLeavePdf())
+
+async function checkAnnotationSave() {
+  const generation = ++annotationSaveGeneration
+  const fileId = currentFileId.value
+  annotationSaveState.value = 'saving'
+  try {
+    await flushAnnotationWrites()
+    if (generation === annotationSaveGeneration && fileId === currentFileId.value) annotationSaveState.value = 'saved'
+  } catch {
+    if (generation === annotationSaveGeneration && fileId === currentFileId.value) annotationSaveState.value = 'error'
+  }
+}
 
 function adjustZoom(delta: number) {
   const val = Math.max(0.5, Math.min(2.7, +(pdfScale.value + delta).toFixed(2)))
@@ -890,6 +958,7 @@ function recalcPages() {
   recalcRetries = 0
 
   const cs = window.getComputedStyle(vp)
+  const singleColumn = getComputedStyle(vp.querySelector<HTMLElement>('.page-col-right')!).display === 'none'
   const leftCol = vp.querySelector<HTMLElement>('.page-col-left')!
   const realColWidth = leftCol.getBoundingClientRect().width
   const pageHeight = vp.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
@@ -1026,7 +1095,7 @@ function recalcPages() {
 
     let rightH = 0
     const right: PageParagraph[] = []
-    while (i < flattedParagraphs.length) {
+    while (!singleColumn && i < flattedParagraphs.length) {
       const h = flattedHeights[i]
       if (right.length > 0 && rightH + h > pageHeight) break
       right.push(flattedParagraphs[i])
@@ -1095,8 +1164,18 @@ function nextChapter() {
 }
 
 function handlePageKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && rightPanel.value) {
+    e.preventDefault()
+    rightPanel.value = ''
+    return
+  }
+  if (e.key === 'Escape' && showTocPanel.value) {
+    showTocPanel.value = false
+    document.querySelector<HTMLButtonElement>('.bot-btn[aria-label="目录"]')?.focus()
+    return
+  }
   if (readerStore.readerMode !== 'page' || !pageModeAvailable.value) return
-  if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, select, button, [contenteditable="true"], .bottom-panel, .reader-sidebar')) return
   // 朗读中禁用键盘翻页，避免与 TTS 自动翻页冲突
   if (isReadAloudPlaying.value) return
   if (e.key === 'ArrowLeft') { e.preventDefault(); pagePrev() }
@@ -1106,6 +1185,21 @@ const minW = 120
 const maxW = 400
 
 const rightPanel = ref('')
+const shelfLoading = ref(false)
+const shelfError = ref('')
+const shelfTotal = ref(0)
+const bottomPanelRef = ref<HTMLElement | null>(null)
+let panelTrigger: HTMLElement | null = null
+watch(rightPanel, async (panel, previous) => {
+  if (panel) {
+    if (!previous) panelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    bottomPanelRef.value?.querySelector<HTMLButtonElement>('.close-btn')?.focus()
+  } else if (bottomPanelRef.value?.contains(document.activeElement)) {
+    await nextTick()
+    panelTrigger?.focus()
+  }
+})
 const shelfList = ref<Array<{ id: string; title: string; cover: ArrayBuffer | null; format: string; author: string; progress?: { percentage: number; updatedAt: number; readingTime?: number } }>>([])
 const showFullToc = ref(false)
 const showFullNav = ref(false) // 全屏导航显示状态
@@ -1210,6 +1304,9 @@ const contentStyle = computed(() => ({
 
 async function loadBook(id: string, generation = ++bookLoadGeneration) {
   const isCurrentLoad = () => generation === bookLoadGeneration
+  bookLoading.value = true
+  bookError.value = ''
+  try {
   const previousPosition = savePosition()
   progressReady = false
   pdfReady = false
@@ -1221,15 +1318,23 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   restoredScrollAnchor = null
   pageImageSizes.clear()
   rawFile.value = null
+  currentFileId.value = ''
+  pdfAnnotationLoadError.value = false
+  annotationSaveGeneration++
+  annotationSaveState.value = 'saved'
+  pdfAnnotations.value = []
+  annotationMode.value = false
   bookFormat.value = ''
   currentChapter.value = 0
   pageNum.value = 1
 
   const rec = await StorageService.getBook(id)
   if (!isCurrentLoad()) return
+  if (!rec) throw new Error('这本书已不存在，请返回书架重新导入。')
   if (rec) { bookFormat.value = rec.format; rawFile.value = rec.rawFile }
   const loaded = await StorageService.getParsedBook(id)
   if (!isCurrentLoad()) return
+  if (!loaded) throw new Error('书籍内容无法读取，请返回书架重新导入。')
   if (loaded) {
     // 防御性消毒：旧书（消毒上线前导入）可能存有未消毒内容。
     // 大书（数千章）全量消毒会让每次打开都卡顿数秒 → 改为按需：
@@ -1260,10 +1365,17 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   // 加载 PDF 标注
   if (rec?.format === 'pdf' && rec.rawFile) {
     const fileId = getFileIdFromPdf(rec.rawFile)
-    const annotations = await loadAnnotationsAsync(fileId)
-    if (!isCurrentLoad()) return
     currentFileId.value = fileId
-    pdfAnnotations.value = annotations
+    try {
+      pdfAnnotations.value = await loadAnnotationsAsync(fileId)
+    } catch {
+      if (!isCurrentLoad()) return
+      // Keep the PDF readable, but prevent a new drawing from replacing an
+      // annotation file that could not be read safely.
+      pdfAnnotationLoadError.value = true
+      pdfAnnotations.value = []
+      annotationMode.value = false
+    }
   }
   
   await loadHighlights()
@@ -1284,6 +1396,12 @@ async function loadBook(id: string, generation = ++bookLoadGeneration) {
   activeProgressBookId = id
   progressReady = true
   void readingSession.start(id).catch(error => console.error('[Reader] 保存上一书籍时长失败:', error))
+  } catch (error) {
+    if (isCurrentLoad()) {
+      book.value = null
+      bookError.value = error instanceof Error ? error.message : '书籍打开失败，请重试。'
+    }
+  } finally { if (isCurrentLoad()) bookLoading.value = false }
 }
 
 // 监听路由参数变化，支持在书架中切换书籍
@@ -1325,9 +1443,12 @@ function scrollToChapterStart() {
 }
 
 async function loadShelf() {
+  if (shelfLoading.value) return
+  shelfLoading.value = true
+  shelfError.value = ''
   try {
-    const all = await StorageService.getAllBooks()
-    const items = await Promise.all(all.map(async b => {
+    const { books, total } = await StorageService.getBooksPage(0, 20)
+    const items = await Promise.all(books.map(async b => {
       const progress = await StorageService.getProgress(b.id)
       return {
         id: b.id, title: b.title, cover: b.cover,
@@ -1335,11 +1456,15 @@ async function loadShelf() {
         progress: progress ? { percentage: progress.percentage, updatedAt: progress.updatedAt, readingTime: progress.readingTime } : undefined
       }
     }))
+    if (readerDisposed) return
+    for (const url of coverUrlCache.values()) URL.revokeObjectURL(url)
+    coverUrlCache.clear()
+    shelfTotal.value = total
     // 按最近阅读时间排序，未读的排后面
     shelfList.value = items.sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0))
   } catch {
-    shelfList.value = []
-  }
+    if (!readerDisposed) shelfError.value = '书架加载失败，请重试。'
+  } finally { shelfLoading.value = false }
 }
 async function openBook(id: string) {
   if (id === bookId.value) return
@@ -1348,13 +1473,14 @@ async function openBook(id: string) {
 }
 function toggleRight(p: 'shelf' | 'settings' | 'readAloud' | 'annotations' | 'bookmarks') {
   rightPanel.value = rightPanel.value === p ? '' : p
+  if (rightPanel.value === 'shelf') void loadShelf()
 }
 
 // 点击主阅读区：切换 UI 显示/隐藏
 function handleMainClick(e: Event) {
   // 点击交互元素时不触发
   const target = e.target as HTMLElement
-  if (target.closest('a, button, input, select, textarea, .hl-toolbar, .nav-circle, .bottom-bar, .reader-sidebar, .right-panel, .annotation-action-btn')) return
+  if (target.closest('a, button, input, select, textarea, .hl-toolbar, .nav-circle, .bottom-bar, .reader-sidebar, .reader-feedback, .right-panel, .annotation-action-btn, .annotation-overlay')) return
   
   if (rightPanel.value) {
     rightPanel.value = ''
@@ -1621,136 +1747,14 @@ function stopProxyHealthCheck() {
   }
 }
 
-// ---- 音色加载 ----
-// 本地离线语音包状态（三层架构第 2 层）
-const localTtsStatus = ref<LocalTtsStatus | null>(null)
-const gpuBusy = ref(false)
-const gpuError = ref('')
-let gpuConfigureGeneration = 0
-let gpuStatusTimer: ReturnType<typeof setTimeout> | null = null
-function pollGpuStatus() {
-  if (readerDisposed || !localTtsStatus.value?.gpu?.enabled) {
-    if (gpuStatusTimer) clearTimeout(gpuStatusTimer)
-    gpuStatusTimer = null
-    return
-  }
-  if (gpuStatusTimer) return
-  gpuStatusTimer = setTimeout(async () => {
-    gpuStatusTimer = null
-    try { await refreshLocalTtsStatus() } catch {}
-    pollGpuStatus()
-  }, 5000)
-}
-async function configureGpu(enabled?: boolean) {
-  if ((gpuBusy.value && enabled !== false) || (enabled !== undefined && !['idle', 'error'].includes(playbackPhase.value))) return
-  const generation = ++gpuConfigureGeneration
-  gpuBusy.value = true
-  gpuError.value = ''
-  if (enabled && localTtsStatus.value?.gpu) {
-    localTtsStatus.value.gpu.phase = 'starting'
-    localTtsStatus.value.gpu.reason = '正在准备 GPU，首次启动可能需要约 20 秒，可以取消。'
-  }
-  try {
-    const response = await fetch(`http://localhost:3004/api/tts/local/gpu${enabled === undefined ? '/detect' : ''}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(enabled === undefined ? {} : { enabled }), signal: AbortSignal.timeout(100000),
-    })
-    const result = await response.json()
-    if (readerDisposed || generation !== gpuConfigureGeneration) return
-    if (!response.ok) {
-      if (result.status) localTtsStatus.value = result.status
-      throw new Error(result.message || 'GPU 设置未完成')
-    }
-    localTtsStatus.value = result
-    pollGpuStatus()
-  } catch (error) {
-    if (!readerDisposed && generation === gpuConfigureGeneration) {
-      gpuError.value = error instanceof Error ? error.message : 'GPU 设置未完成'
-      try { await refreshLocalTtsStatus() } catch {}
-    }
-  }
-  finally { if (generation === gpuConfigureGeneration) gpuBusy.value = false }
-}
+// Local device operations own their polling and cleanup outside the reader view.
+const { localTtsStatus, gpuBusy, gpuError, configureGpu, refreshLocalTtsStatus, downloadLocalModel } = useLocalTts({
+  mobile: isMobilePlatform, playbackPhase, voicesError,
+  notify: showTtsToast, onInstalled: () => loadAllVoices(true),
+})
 // 第 3 层兜底：Edge 与本地都不可用时，本次朗读会话强制切换系统语音
 const forceSpeechFallback = ref(false)
 const defaultSpeechVoice = ref(false)
-let localStatusTimer: number | null = null
-let localStatusPolling = false
-
-function pollLocalTtsDownload() {
-  if (readerDisposed || localStatusTimer !== null || localStatusPolling) return
-  localStatusTimer = window.setTimeout(async () => {
-    localStatusTimer = null
-    localStatusPolling = true
-    try {
-      await refreshLocalTtsStatus()
-      if (readerDisposed) return
-      if (!localTtsStatus.value?.downloading) {
-        if (localTtsStatus.value?.downloadError) {
-          showTtsToast('离线音色下载未完成，可以重试。', 4000)
-        } else {
-          showTtsToast('本地语音包安装完成', 3000)
-          await loadAllVoices(true)
-        }
-      }
-    } catch {
-      if (!readerDisposed) voicesError.value = '暂时无法获取下载进度，正在重新连接。'
-    } finally {
-      localStatusPolling = false
-      if (!readerDisposed && localTtsStatus.value?.downloading) pollLocalTtsDownload()
-    }
-  }, 1000)
-}
-
-async function refreshLocalTtsStatus() {
-  if (isMobilePlatform.value) return
-  try {
-    const resp = await fetch('http://localhost:3004/api/tts/local/status', { signal: AbortSignal.timeout(3000) })
-    if (!resp.ok) throw new Error('语音服务暂时无法连接')
-    const status: LocalTtsStatus = await resp.json()
-    if (readerDisposed) return
-    localTtsStatus.value = status
-    voicesError.value = ''
-    pollGpuStatus()
-    if (status.downloading) pollLocalTtsDownload()
-  } catch { throw new Error('离线音色暂未连接，在线和系统音色仍可选择。') }
-}
-
-async function downloadLocalModel(model: 'melo' | 'kokoro') {
-  if (localTtsStatus.value?.downloading) return
-  if (localTtsStatus.value) {
-    localTtsStatus.value.downloading = model
-    localTtsStatus.value.downloadError = null
-    localTtsStatus.value.downloadProgress = { phase: 'connecting', receivedBytes: 0, totalBytes: null }
-  }
-  try {
-    const resp = await fetch('http://localhost:3004/api/tts/local/download', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model }),
-      signal: AbortSignal.timeout(10000),
-    })
-    const r = await resp.json()
-    if (!resp.ok) throw new Error(r.message || '启动下载失败')
-    showTtsToast(`开始下载${model === 'melo' ? ' MeloTTS' : ' Kokoro'}语音包（约${model === 'melo' ? 170 : 365}MB），完成后自动出现`, 4000)
-    if (readerDisposed) return
-    try {
-      await refreshLocalTtsStatus()
-      if (!localTtsStatus.value?.downloading) await loadAllVoices(true)
-    } catch {
-      voicesError.value = '暂时无法获取下载进度，正在重新连接。'
-      pollLocalTtsDownload()
-    }
-  } catch (error) {
-    if (readerDisposed) return
-    if (localTtsStatus.value) {
-      localTtsStatus.value.downloading = null
-      localTtsStatus.value.downloadProgress = null
-      localTtsStatus.value.downloadError = error instanceof Error ? error.message : '下载失败'
-    }
-    showTtsToast('TTS 代理不可用，无法下载', 3000)
-  }
-}
 
 // 系统语音友好名：提取人名并映射中文（如 "Microsoft Huihui - Chinese (Simplified, PRC)" → 慧慧）
 const SYSTEM_VOICE_NAME_MAP: Record<string, { cn: string; gender: string }> = {
@@ -1917,7 +1921,7 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
   }
   signals.forEach(s => s.addEventListener('abort', onAbort))
   try {
-    const resp = await fetch(TTS_PROXY_URL, {
+    const resp = await ttsFetch(TTS_PROXY_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, voice, rate: getRateStr(), volume: '+0%', pitch: '+0Hz' }),
@@ -2843,7 +2847,21 @@ async function handleClearAllData() {
 
 // PDF 标注管理
 function toggleAnnotationMode() {
+  if (pdfAnnotationLoadError.value) return
   annotationMode.value = !annotationMode.value
+}
+
+async function retryLoadPdfAnnotations() {
+  const fileId = currentFileId.value
+  if (!fileId) return
+  try {
+    const annotations = await loadAnnotationsAsync(fileId)
+    if (currentFileId.value !== fileId) return
+    pdfAnnotations.value = annotations
+    pdfAnnotationLoadError.value = false
+  } catch {
+    pdfAnnotationLoadError.value = true
+  }
 }
 
 function adjustPenWidth(delta: number) {
@@ -2867,21 +2885,25 @@ function handlePdfAnnotationsChange(newAnnotations: PdfAnnotation[]) {
         type: newAnnot.type,
         color: newAnnot.color,
         width: newAnnot.width,
+        coordinateWidth: newAnnot.coordinateWidth,
+        coordinateHeight: newAnnot.coordinateHeight,
         points: newAnnot.points
       }
     )
     pdfAnnotations.value.push(fullAnnot)
   })
   
-  // 触发响应式更新
-  pdfAnnotations.value = [...pdfAnnotations.value]
+  // Refresh from the canonical merged cache, not a potentially stale UI snapshot.
+  pdfAnnotations.value = loadAnnotations(currentFileId.value)
+  void checkAnnotationSave()
 }
 
-function handleEraseAnnotation(annotationId: string) {
+function handleEraseAnnotations(annotationIds: string[]) {
   if (!currentFileId.value) return
   
-  deleteAnnotation(currentFileId.value, annotationId)
-  pdfAnnotations.value = pdfAnnotations.value.filter(a => a.id !== annotationId)
+  deleteAnnotations(currentFileId.value, annotationIds)
+  pdfAnnotations.value = loadAnnotations(currentFileId.value)
+  void checkAnnotationSave()
 }
 
 function clearAllAnnotations() {
@@ -2889,6 +2911,7 @@ function clearAllAnnotations() {
   
   clearAnnotations(currentFileId.value)
   pdfAnnotations.value = []
+  void checkAnnotationSave()
 }
 
 function toggleFullscreen() {
@@ -2924,8 +2947,6 @@ onMounted(async () => {
   } catch {}
   
   loadAllVoices()
-  await loadShelf()
-  if (readerDisposed) return
   await loadBook(bookId.value)
   if (readerDisposed) return
   document.addEventListener('fullscreenchange', onFs)
@@ -3044,7 +3065,6 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
-  if (gpuStatusTimer) clearTimeout(gpuStatusTimer)
   readerDisposed = true
   recalcVersion++
   resizeObserver?.disconnect()
@@ -3053,7 +3073,6 @@ onBeforeUnmount(() => {
   if (fullNavTimer) clearTimeout(fullNavTimer)
   if (nextChapterTimer) { clearTimeout(nextChapterTimer); nextChapterTimer = null }
   if (ttsToastTimer) { clearTimeout(ttsToastTimer); ttsToastTimer = null }
-  if (localStatusTimer) { clearInterval(localStatusTimer); localStatusTimer = null }
   document.removeEventListener('mousemove', handleMouseMove)
   document.removeEventListener('fullscreenchange', onFs)
   document.removeEventListener('keydown', handlePageKeydown)
@@ -3069,2220 +3088,4 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped>
-.reader-view {
-  height: 100vh; display: flex; flex-direction: column; overflow: hidden;
-}
-
-.reader-toolbar {
-  height: 44px; padding: 0 16px; background: rgba(255,255,255,0.85); backdrop-filter: blur(10px);
-  border-bottom: 1px solid rgba(0,0,0,0.06); display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-  white-space: nowrap; font-size: 15px; font-weight: 500; z-index: 20; color: #333; gap: 16px; position: relative;
-}
-.theme-dark .reader-toolbar { background: rgba(10,14,32,0.85); border-color: rgba(100,150,255,0.1); color: #c8daf8; }
-
-.toolbar-title {
-  font-family: "Times New Roman", Times, KaiTi, STKaiti, "楷体", serif;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  position: absolute;
-  left: 16px;
-}
-
-/* 首页按钮 */
-.home-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 8px;
-  border: 1.5px solid rgba(120, 170, 230, 0.5);
-  border-radius: 999px;
-  background: linear-gradient(135deg, rgba(220, 235, 255, 0.7) 0%, rgba(200, 220, 245, 0.5) 100%);
-  color: #4a7fc7;
-  cursor: pointer;
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 0.18s ease,
-              background 0.18s ease,
-              border-color 0.18s ease,
-              color 0.18s ease;
-  flex-shrink: 0;
-  white-space: nowrap;
-  will-change: transform;
-  width: 38px;
-  height: 38px;
-}
-
-.home-icon {
-  width: 20px;
-  height: 20px;
-  stroke: currentColor;
-  transition: transform 0.18s ease;
-}
-
-.home-btn:hover {
-  background: linear-gradient(135deg, rgba(240, 248, 255, 0.8) 0%, rgba(220, 235, 255, 0.6) 100%);
-  border-color: rgba(120, 170, 230, 0.7);
-  color: #3a6faf;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(100, 150, 220, 0.15);
-}
-
-.home-btn:hover .home-icon {
-  transform: scale(1.05);
-}
-
-.home-btn:active {
-  transform: translateY(0) scale(0.98);
-  box-shadow: 0 2px 6px rgba(100, 150, 220, 0.1);
-}
-
-/* 书架按钮 */
-.library-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 8px;
-  border: 1.5px solid rgba(120, 170, 230, 0.5);
-  border-radius: 999px;
-  background: linear-gradient(135deg, rgba(220, 235, 255, 0.7) 0%, rgba(200, 220, 245, 0.5) 100%);
-  color: #4a7fc7;
-  cursor: pointer;
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 0.18s ease,
-              background 0.18s ease,
-              border-color 0.18s ease,
-              color 0.18s ease;
-  flex-shrink: 0;
-  white-space: nowrap;
-  will-change: transform;
-  width: 38px;
-  height: 38px;
-}
-
-.library-icon {
-  width: 20px;
-  height: 20px;
-  stroke: currentColor;
-  transition: transform 0.18s ease;
-}
-
-.library-btn:hover {
-  background: linear-gradient(135deg, rgba(240, 248, 255, 0.8) 0%, rgba(220, 235, 255, 0.6) 100%);
-  border-color: rgba(120, 170, 230, 0.7);
-  color: #3a6faf;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(100, 150, 220, 0.15);
-}
-
-.library-btn:hover .library-icon {
-  transform: scale(1.05);
-}
-
-.library-btn:active {
-  transform: translateY(0) scale(0.98);
-  box-shadow: 0 2px 6px rgba(100, 150, 220, 0.1);
-}
-
-/* 布局容器 */
-.reader-body { flex: 1; display: flex; overflow: hidden; position: relative; }
-
-/* 左侧目录（仅展开时显示，作为覆盖层） */
-.reader-sidebar {
-  background: #fff; border-right: 1px solid #eee;
-  display: flex; flex-direction: column; flex-shrink: 0;
-  position: absolute;
-  left: 0; top: 0; bottom: 0;
-  z-index: 30;
-  box-shadow: 4px 0 16px rgba(0,0,0,0.08);
-}
-.sidebar-expanded { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.sidebar-header { padding: 8px 10px 8px 4px; border-bottom: 1px solid #eee; display: flex; align-items: center; gap: 8px; font-size: 14px; flex-shrink: 0; }
-.collapse-btn {
-  display: flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px;
-  border: none; border-radius: 6px;
-  background: transparent;
-  color: #888;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-.collapse-btn:hover { background: rgba(24,144,255,0.1); color: #1890ff; transform: translateX(-2px); }
-
-.side-btn {
-  display: flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; margin: 0 0 0 auto; padding: 0;
-  border: none; border-radius: 0; background: transparent;
-  color: #888; cursor: pointer; transition: all 0.2s;
-}
-.side-btn:hover { background: rgba(24,144,255,0.1); color: #1890ff; }
-.sidebar-content { flex: 1; overflow-y: auto; padding: 4px 0; }
-.toc-item { display: flex; align-items: center; gap: 6px; padding: 8px 10px; cursor: pointer; font-size: 15px; }
-.toc-item .toc-icon { width: 14px; height: 14px; color: #999; flex-shrink: 0; display: block; margin-top: 1px; }
-.toc-item.active { background: rgba(24,144,255,0.1); border-left: 3px solid #1890ff; font-weight: 600; }
-.toc-item.active .toc-icon { color: #1890ff; }
-
-/* 拖拽条 */
-.resize-bar { width: 6px; cursor: col-resize; background: transparent; flex-shrink: 0; }
-.resize-bar:hover { background: rgba(0,0,0,0.06); }
-
-/* 主阅读区 */
-.reader-main { flex: 1; overflow-y: auto; position: relative; min-width: 0; background: #fff; transition: background 0.3s, color 0.3s; border-left: 1px solid #eee; }
-.reader-content-wrap { flex: 1; overflow-y: auto; background: #fff; transition: background 0.3s, color 0.3s; }
-.reader-content-wrap.page-mode { overflow: hidden; display: flex; flex-direction: column; }
-.reader-main.page-mode { overflow: hidden !important; display: flex; flex-direction: column; }
-
-/* Scroll container bg matches reader-main — prevents white bleed-through on overscroll */
-.theme-dark .reader-content-wrap { background: #1a1a1a; }
-.theme-green .reader-content-wrap { background: #e8f0e3; }
-.theme-parchment .reader-content-wrap { background: #f5e6c8; }
-.reader-page-mode {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  overflow: hidden;
-}
-.page-viewport {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 40px;
-  padding: 64px 64px 80px 64px;
-  box-sizing: border-box;
-  overflow: hidden;
-  align-items: start;
-  align-content: start;
-  justify-items: stretch;
-}
-.page-col-left,
-.page-col-right {
-  min-width: 0;
-  overflow: hidden;
-}
-.page-paragraph {
-  display: flow-root;
-  margin: 0 0 0.8em 0;
-}
-.page-paragraph :deep(p) {
-  margin: 0;
-}
-.page-paragraph :deep(img),
-.page-paragraph :deep(svg) {
-  display: block;
-  max-width: 100%;
-  max-height: calc(var(--page-content-height) - 0.8em);
-  object-fit: contain;
-}
-.page-indicator-bar {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  flex-shrink: 0;
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 20px;
-  font-size: 13px;
-  color: #666;
-  background: rgba(255, 255, 255, 0.6);
-  border: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  z-index: 5;
-  opacity: 1;
-  transform: translateY(0);
-  transition: opacity 0.2s 0.05s ease, transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.page-indicator-bar.hidden {
-  opacity: 0;
-  transform: translateY(8px);
-  transition: opacity 0.15s ease, transform 0.18s ease-in;
-  pointer-events: none;
-}
-.indicator-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
-  font-family: 'Georgia', 'Times New Roman', serif;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-}
-.indicator-center {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.page-indicator-text {
-  font-family: 'Georgia', 'Times New Roman', serif;
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 1px;
-  color: #555;
-}
-.theme-dark .page-indicator-bar {
-  color: #c8daf8;
-  background: rgba(14, 26, 50, 0.82);
-  backdrop-filter: blur(16px) saturate(1.6);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  border-top: 1px solid rgba(100, 140, 200, 0.18);
-}
-.theme-dark .page-indicator-text {
-  color: #c8daf8;
-}
-.theme-green .page-indicator-bar {
-  color: #5a7a5a;
-  background: rgba(232, 240, 227, 0.82);
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  border-top: 1px solid rgba(74, 122, 74, 0.15);
-}
-.theme-green .page-indicator-text {
-  color: #3a5a3a;
-}
-.theme-parchment .page-indicator-bar {
-  color: #8a7a5a;
-  background: rgba(245, 230, 200, 0.82);
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  border-top: 1px solid rgba(139, 105, 20, 0.15);
-}
-.theme-parchment .page-indicator-text {
-  color: #3d2a00;
-}
-
-.indicator-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-/* —— 翻页模式：两侧圆形玻璃导航按钮 —— */
-.nav-circle {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  /* 用略不透明的渐变模拟磨砂玻璃，去掉 backdrop-filter 以避免点击时重模糊造成的卡顿 */
-  background: linear-gradient(145deg, rgba(255,255,255,0.96) 0%, rgba(236,240,246,0.92) 100%);
-  border: 2px solid rgba(0,0,0,0.12);
-  color: #666;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  opacity: 0.55;
-  pointer-events: auto;
-  will-change: transform;
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 0.18s ease,
-              background-color 0.18s ease,
-              border-color 0.18s ease,
-              opacity 0.18s ease,
-              color 0.18s ease;
-  z-index: 10;
-  box-shadow: 0 12px 32px rgba(60,60,60,0.22),
-              0 4px 12px rgba(100,100,100,0.15),
-              0 1px 3px rgba(140,140,140,0.10),
-              0 0 0 1px rgba(255,255,255,0.5) inset;
-}
-.nav-circle:hover:not(:disabled) {
-  opacity: 1;
-  transform: translateY(-2px) scale(1.08);
-  border-color: rgba(24,144,255,0.4);
-  color: #1890ff;
-  background: rgba(255,255,255,0.95);
-  box-shadow: 0 12px 30px rgba(24,144,255,0.18),
-              0 0 0 1px rgba(24,144,255,0.15) inset;
-}
-.nav-circle:active:not(:disabled) { transform: scale(0.92); }
-.nav-circle:disabled { opacity: 0.15; cursor: default; pointer-events: none; }
-
-.page-nav-left-group,
-.page-nav-right-group {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  z-index: 9;
-  pointer-events: none;
-}
-.page-nav-left-group { left: 8px; flex-direction: column-reverse; }
-.page-nav-right-group { right: 8px; }
-.page-nav-left-group > *,
-.page-nav-right-group > * { pointer-events: auto; }
-.reader-content { max-width: 720px; margin: 0 auto; padding: 16px 20px 100px; }
-.reader-content :deep(img) {
-  max-width: 100%; height: auto; display: block;
-  margin: 1em auto; border-radius: 4px;
-}
-.chapter-end-nav {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  margin: 48px 0 32px;
-  padding: 20px 0;
-  border-top: 1px solid rgba(0,0,0,0.06);
-}
-.chapter-end-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 20px;
-  border-radius: 8px;
-  border: 1px solid rgba(0,0,0,0.15);
-  background: linear-gradient(180deg, #fff 0%, #f0f0f0 100%);
-  cursor: pointer;
-  color: #555;
-  font-size: 14px;
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", serif;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 3px 0 rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.08);
-}
-.chapter-end-btn:hover:not(:disabled) {
-  border-color: #1890ff;
-  color: #1890ff;
-  background: linear-gradient(180deg, #fff 0%, #e6f4ff 100%);
-  box-shadow: 0 3px 0 rgba(24,144,255,0.3), 0 4px 12px rgba(24,144,255,0.15);
-}
-.chapter-end-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.08);
-}
-.chapter-end-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-  pointer-events: none;
-}
-.chapter-end-divider {
-  width: 1px;
-  height: 20px;
-  background: rgba(0,0,0,0.1);
-}
-.loading { text-align: center; padding: 40px; color: #999; }
-
-/* 翻页过渡动画 */
-.page-forward-enter-active,
-.page-forward-leave-active,
-.page-back-enter-active,
-.page-back-leave-active {
-  transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.page-forward-enter-from {
-  opacity: 0;
-  transform: translateX(40px);
-}
-.page-forward-leave-to {
-  opacity: 0;
-  transform: translateX(-40px);
-}
-.page-back-enter-from {
-  opacity: 0;
-  transform: translateX(-40px);
-}
-.page-back-leave-to {
-  opacity: 0;
-  transform: translateX(40px);
-}
-
-/* 右下角章节按钮 */
-.reader-nav-cr { position: fixed; right: 76px; bottom: 50px; display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 30; }
-.nav-buttons { display: flex; gap: 8px; }
-.nav-btn { padding: 6px 14px; border-radius: 20px; border: 1px solid rgba(0,0,0,0.08); background: rgba(255,255,255,0.85); backdrop-filter: blur(4px); color: #333; cursor: pointer; font-size: 13px; font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif; box-shadow: 0 2px 8px rgba(0,0,0,0.06); transition: all 0.2s; display: flex; align-items: center; gap: 4px; }
-.nav-btn:hover:not(:disabled) { background: rgba(24,144,255,0.1); border-color: #1890ff; color: #1890ff; transform: translateY(-1px); box-shadow: 0 4px 12px rgba(24,144,255,0.15); }
-.nav-btn:active:not(:disabled) { transform: translateY(0); }
-.nav-btn:disabled { opacity: 0.4; cursor: not-allowed; background: rgba(240,240,240,0.5); }
-.chapter-indicator { background: rgba(255,255,255,0.9); padding: 4px 14px; border-radius: 14px; font-family: 'Georgia', 'Times New Roman', serif; font-size: 14px; font-weight: 500; color: #555; box-shadow: 0 2px 6px rgba(0,0,0,0.1); border: 1px solid rgba(0,0,0,0.04); letter-spacing: 1px; cursor: pointer; transition: all 0.2s; }
-.chapter-indicator:hover { background: rgba(24,144,255,0.05); border-color: rgba(24,144,255,0.3); color: #1890ff; }
-
-/* 滚动模式底部栏翻章小按钮 */
-.info-chapter-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1px solid rgba(0,0,0,0.1);
-  background: rgba(255,255,255,0.6);
-  cursor: pointer;
-  color: #888;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1),
-              background 0.15s ease,
-              border-color 0.15s ease,
-              color 0.15s ease;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.info-chapter-btn:hover:not(:disabled) {
-  background: rgba(24,144,255,0.1);
-  border-color: #1890ff;
-  color: #1890ff;
-}
-.info-chapter-btn:active:not(:disabled) {
-  transform: scale(0.9);
-  background: rgba(24,144,255,0.15);
-}
-.info-chapter-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-  pointer-events: none;
-}
-/* 孤儿 chapter-nav-btn 旧定义已删除 — 统一由 line 2625 主样式控制 */
-
-.chapter-jump-input-wrapper { position: relative; width: 80px; }
-.chapter-input { width: 100%; background: #fff; border: 1px solid #1890ff; border-radius: 14px; padding: 4px 8px; font-size: 14px; font-family: 'Georgia', serif; color: #333; text-align: center; outline: none; box-shadow: 0 2px 6px rgba(24,144,255,0.2); }
-.chapter-input::-webkit-inner-spin-button, .chapter-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-
-.fullscreen-btn-float {
-  position: fixed;
-  bottom: 12px;
-  right: 6px;
-  width: 52px;
-  height: 52px;
-  border-radius: 8px;
-  background: rgba(255,255,255,0.85);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(0,0,0,0.08);
-  box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 50;
-  transition: all 0.2s;
-  color: #555;
-}
-.fullscreen-btn-float:hover {
-  background: rgba(24,144,255,0.1);
-  border-color: #1890ff;
-  color: #1890ff;
-  transform: translateY(-1px);
-}
-
-/* 底部阅读信息 */
-.reader-info-bar {
-  position: fixed;
-  bottom: 14px;
-  left: 80px;
-  right: 80px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  font-size: 14px;
-  color: #888;
-  z-index: 50;
-  font-variant-numeric: tabular-nums;
-  font-family: 'Georgia', 'Times New Roman', serif;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-  opacity: 1;
-  transform: translateY(0);
-  transition: opacity 0.25s 0.05s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.reader-info-bar.hidden {
-  opacity: 0;
-  transform: translateY(10px);
-  transition: opacity 0.15s ease, transform 0.18s ease-in;
-  pointer-events: none;
-}
-.info-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.info-right {
-  display: flex;
-  align-items: center;
-}
-.reader-chapter-bar {
-  position: fixed;
-  bottom: 22px;
-  right: 70px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  background: rgba(255,255,255,0.8);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(0,0,0,0.06);
-  border-radius: 20px;
-  z-index: 50;
-}
-.info-chapter {
-  background: none;
-  border: none;
-  padding: 0;
-  box-shadow: none;
-  cursor: pointer;
-}
-.info-chapter:hover {
-  color: #1890ff;
-  transform: none;
-  box-shadow: none;
-}
-.info-chapter-input {
-  width: 60px;
-}
-.info-right .chapter-indicator {
-  background: none;
-  border: none;
-  padding: 0;
-  box-shadow: none;
-  font-size: 14px;
-  color: inherit;
-}
-.info-right .chapter-indicator:hover {
-  color: #1890ff;
-  transform: none;
-  box-shadow: none;
-}
-.info-right .chapter-jump-input-wrapper {
-  width: 60px;
-}
-.info-right .chapter-input {
-  border-color: rgba(0,0,0,0.15);
-  box-shadow: none;
-  background: transparent;
-}
-.info-time {
-  font-weight: 500;
-}
-.info-divider {
-  opacity: 0.4;
-}
-.info-progress {
-  opacity: 0.85;
-}
-
-.theme-dark .reader-info-bar {
-  background: rgba(8,12,30,0.4);
-  border: 1px solid rgba(60,100,200,0.08);
-  backdrop-filter: blur(12px) saturate(1.3);
-  color: #8ea4c4;
-}
-.theme-dark .info-right .chapter-input {
-  background: rgba(8,12,30,0.4);
-  border-color: rgba(60,100,200,0.15);
-  color: #c8daf8;
-}
-.theme-dark .info-right .chapter-indicator {
-  color: #8ea4c4; background: rgba(10,15,40,0.8); border-color: rgba(60,100,200,0.1);
-}
-.theme-dark .info-right .chapter-indicator:hover {
-  color: #93c5fd; background: rgba(10,15,40,0.9); border-color: rgba(80,120,220,0.2);
-}
-.theme-dark .reader-chapter-bar {
-  background: rgba(8,12,30,0.8);
-  border-color: rgba(60,100,200,0.08);
-  color: #8ea4c4;
-}
-.theme-green .reader-info-bar {
-  background: transparent;
-  border: none;
-  color: #5a7a5a;
-}
-.theme-green .reader-chapter-bar {
-  background: rgba(232,240,227,0.85);
-  border-color: rgba(74,122,74,0.15);
-}
-.theme-green .info-right .chapter-input {
-  background: transparent;
-  border-color: #c8e0c0;
-}
-.theme-green .info-right .chapter-indicator {
-  color: #5a7a5a;
-}
-.theme-green .info-right .chapter-indicator:hover {
-  color: #3a5a3a;
-}
-.theme-parchment .reader-info-bar {
-  background: transparent;
-  border: none;
-  color: #7a6a4a;
-}
-.theme-parchment .reader-chapter-bar {
-  background: rgba(240,226,200,0.85);
-  border-color: rgba(180,160,120,0.2);
-}
-.theme-parchment .info-right .chapter-input {
-  background: transparent;
-  border-color: #c9b894;
-}
-.theme-parchment .info-right .chapter-indicator {
-  color: #7a6a4a;
-}
-.theme-parchment .info-right .chapter-indicator:hover {
-  color: #5a4a2a;
-}
-
-/* PDF 控件条 - 集成标注和缩放 */
-.pdf-controls-bar {
-  position: fixed;
-  right: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  background: rgba(255,255,255,0.95);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(0,0,0,0.08);
-  border-radius: 20px;
-  padding: 8px 6px;
-  box-shadow: 0 3px 16px rgba(0,0,0,0.12);
-  z-index: 100;
-  pointer-events: auto;
-  max-height: calc(100vh - 120px);
-  overflow-y: auto;
-}
-
-/* PDF 标注工具栏 */
-.pdf-annotation-toolbar {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 4px 3px;
-  border-radius: 14px;
-  transition: background 0.2s;
-}
-.pdf-annotation-toolbar.annotation-active {
-  background: rgba(24,144,255,0.08);
-}
-.pdf-annotation-toolbar .annotation-action-btn {
-  width: 22px; height: 22px; border: none;
-  background: transparent; border-radius: 4px;
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: all 0.15s; flex-shrink: 0; padding: 0;
-}
-
-/* 标注和缩放之间的分隔线 */
-.annotation-zoom-divider {
-  width: 70%; height: 1px; background: rgba(0,0,0,0.1);
-}
-
-/* PDF 缩放控件 */
-.pdf-zoom-controls {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 4px 0;
-}
-.zoom-btn {
-  width: 32px; height: 32px; border: none;
-  background: rgba(0,0,0,0.06); border-radius: 50%;
-  cursor: pointer; font-size: 18px; color: #555;
-  display: flex; align-items: center; justify-content: center;
-  transition: all 0.15s; flex-shrink: 0;
-}
-.zoom-btn:hover { background: rgba(24,144,255,0.15); color: #1890ff; }
-.zoom-slider-wrap {
-  position: relative;
-  width: 22px; height: 80px;
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-}
-.zoom-slider {
-  position: absolute;
-  width: 80px; height: 4px;
-  left: 50%; top: 50%;
-  transform: translate(-50%, -50%) rotate(-90deg);
-  cursor: pointer;
-  accent-color: #1890ff;
-  -webkit-appearance: none; appearance: none;
-  background: transparent; border-radius: 2px; outline: none;
-  border: none;
-}
-
-.zoom-slider:focus {
-  outline: none;
-  border: none;
-}
-
-.zoom-slider::-webkit-slider-runnable-track {
-  width: 100%; height: 4px;
-  background: rgba(0,0,0,0.12); border-radius: 2px; border: none;
-}
-
-.zoom-slider::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none;
-  width: 16px; height: 16px; border-radius: 50%;
-  margin-top: -6px;
-  background: #1890ff; border: 2px solid #fff;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.2);
-  cursor: pointer; transition: all 0.15s;
-}
-
-.zoom-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-}
-
-.zoom-slider::-webkit-slider-thumb:focus {
-  outline: none;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.2), 0 0 0 2px rgba(24,144,255,0.3);
-}
-
-.zoom-slider::-moz-range-track {
-  width: 100%; height: 4px;
-  background: rgba(0,0,0,0.12); border: none; border-radius: 2px;
-}
-
-.zoom-slider::-moz-range-thumb {
-  width: 16px; height: 16px; border-radius: 50%;
-  background: #1890ff; border: 2px solid #fff;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.2);
-  cursor: pointer;
-}
-
-.zoom-slider::-moz-range-thumb:focus {
-  outline: none;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.2), 0 0 0 2px rgba(24,144,255,0.3);
-}
-
-.zoom-label {
-  font-size: 11px; font-weight: 500; color: #555;
-  text-align: center;
-  font-variant-numeric: tabular-nums; flex-shrink: 0;
-}
-.annotation-toggle-btn {
-  width: 26px; height: 26px; border: none;
-  background: rgba(0,0,0,0.06); border-radius: 50%;
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: all 0.15s; flex-shrink: 0; padding: 0;
-}
-.annotation-toggle-btn:hover, .annotation-action-btn:hover {
-  background: rgba(24,144,255,0.15); color: #1890ff;
-}
-.annotation-toggle-btn.active,
-.annotation-action-btn.active {
-  background: rgba(24,144,255,0.2); color: #1890ff;
-}
-.annotation-divider {
-  width: 70%; height: 1px; background: rgba(0,0,0,0.1); margin: 3px 0;
-}
-.annotation-colors {
-  display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; align-items: center; justify-items: center; margin: 2px 0;
-}
-.annotation-color-btn {
-  width: 16px; height: 16px; border-radius: 50%; border: 2px solid transparent;
-  cursor: pointer; transition: all 0.15s; padding: 0; flex-shrink: 0;
-}
-.annotation-color-btn:hover { transform: scale(1.15); }
-.annotation-color-btn.active { border-color: #333; box-shadow: 0 0 0 1px #fff, 0 0 0 2px #333; }
-
-/* ===== 底部控制栏 — Calm Reading OS 悬浮胶囊 ===== */
-.bottom-bar {
-  position: fixed;
-  bottom: max(12px, env(safe-area-inset-bottom, 0px));
-  left: 50%;
-  right: auto;
-  width: min(94vw, 640px);
-  min-height: 64px;
-  background: color-mix(in srgb, var(--qr-surface, rgba(255, 252, 246, 0.92)) 92%, transparent);
-  backdrop-filter: blur(22px) saturate(1.35);
-  -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  border: 1px solid var(--qr-border, rgba(143, 105, 62, 0.16));
-  border-radius: 999px;
-  box-shadow:
-    var(--qr-shadow-md, 0 14px 36px rgba(92, 64, 35, 0.1)),
-    0 1px 0 rgba(255, 255, 255, 0.55) inset;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  z-index: 200;
-  padding: 8px 12px;
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-  transition: opacity var(--qr-transition, 240ms cubic-bezier(0.22, 1, 0.36, 1)),
-              transform var(--qr-transition, 240ms cubic-bezier(0.22, 1, 0.36, 1));
-  pointer-events: auto;
-}
-.bottom-bar.hidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(calc(100% + 30px));
-  transition: opacity 0.15s ease, transform 0.2s ease-in;
-  pointer-events: none;
-}
-
-/* 图标 + 文字标签：清晰易读，保留纸墨气韵 */
-.bot-label {
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", "Songti SC", serif;
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: 0.14em;
-  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 72%, var(--qr-accent, #b7791f) 28%);
-  pointer-events: none;
-  user-select: none;
-  white-space: nowrap;
-  transition: color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-}
-.bot-btn svg {
-  pointer-events: none;
-  flex-shrink: 0;
-  opacity: 0.85;
-  transition: opacity var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-}
-.bot-btn:hover svg { opacity: 1; }
-
-/* 纵向图标+文字按钮：安静、可触达、有选中态 */
-.bot-btn {
-  --bot-size: 50px;
-  min-width: 52px;
-  height: 50px;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 14px;
-  position: relative;
-  padding: 0 8px;
-  margin: 0;
-  cursor: pointer;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  flex-shrink: 0;
-  white-space: nowrap;
-  color: var(--qr-text-secondary, #667085);
-  isolation: isolate;
-  transition:
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-  box-shadow: none;
-  -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation;
-}
-.bot-btn:hover {
-  background: color-mix(in srgb, var(--qr-surface-muted, #f3eadc) 72%, transparent);
-  border-color: color-mix(in srgb, var(--qr-border, rgba(143, 105, 62, 0.16)) 80%, transparent);
-  box-shadow: 0 2px 10px rgba(92, 64, 35, 0.06);
-  transform: translateY(-1px);
-}
-.bot-btn:hover .bot-label {
-  color: var(--qr-text-primary, #1f2937);
-}
-.bot-btn:active {
-  transform: translateY(0) scale(0.94);
-  box-shadow: none;
-}
-.bot-btn:focus {
-  outline: none;
-}
-.bot-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--qr-focus, 0 0 0 3px rgba(59, 130, 246, 0.22));
-  border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 45%, transparent);
-}
-
-/* 选中态：暖纸浮起 + 墨色加深 */
-.bot-btn.active {
-  background: color-mix(in srgb, var(--qr-surface-solid, #fffaf2) 88%, var(--qr-accent, #b7791f) 6%);
-  border-color: var(--qr-border-strong, rgba(143, 105, 62, 0.28));
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.65) inset,
-    0 2px 8px rgba(92, 64, 35, 0.08);
-}
-.bot-btn.active .bot-label {
-  color: color-mix(in srgb, var(--qr-text-primary, #1f2937) 62%, var(--qr-accent, #b7791f) 38%);
-  font-weight: 600;
-}
-
-/* TTS 播放：琥珀呼吸边 */
-.bot-btn.tts-playing {
-  background: color-mix(in srgb, #fff8e8 86%, var(--qr-accent, #b7791f) 8%);
-  border-color: color-mix(in srgb, var(--qr-accent, #b7791f) 42%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--qr-accent, #b7791f) 12%, transparent),
-              0 0 14px color-mix(in srgb, var(--qr-accent, #b7791f) 18%, transparent);
-  animation: bot-tts-pulse 2.4s var(--qr-ease, cubic-bezier(0.22, 1, 0.36, 1)) infinite;
-}
-.bot-btn.tts-playing .bot-label {
-  color: var(--qr-accent, #b7791f);
-}
-/* TTS 暂停 */
-.bot-btn.tts-paused {
-  background: color-mix(in srgb, #fffaf0 90%, transparent);
-  border-color: color-mix(in srgb, var(--qr-accent, #b7791f) 32%, transparent);
-  box-shadow: none;
-  animation: none;
-}
-.bot-btn.tts-paused .bot-label {
-  color: var(--qr-accent, #b7791f);
-}
-
-@keyframes bot-tts-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--qr-accent, #b7791f) 12%, transparent),
-                0 0 10px color-mix(in srgb, var(--qr-accent, #b7791f) 12%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--qr-accent, #b7791f) 22%, transparent),
-                0 0 18px color-mix(in srgb, var(--qr-accent, #b7791f) 28%, transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bot-btn,
-  .bot-label,
-  .bottom-bar {
-    transition: none !important;
-  }
-  .bot-btn.tts-playing {
-    animation: none;
-  }
-}
-
-/* 窄屏压缩：按钮收窄、字号微降 */
-@media (max-width: 480px) {
-  .bot-btn { min-width: 44px; padding: 0 4px; }
-  .bot-label { font-size: 9.5px; letter-spacing: 0.06em; }
-  .bot-divider { margin: 0 2px; }
-}
-
-.bot-divider {
-  width: 1px;
-  height: 22px;
-  margin: 0 4px;
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    var(--qr-border-strong, rgba(143, 105, 62, 0.28)) 20%,
-    var(--qr-border-strong, rgba(143, 105, 62, 0.28)) 80%,
-    transparent 100%
-  );
-  flex-shrink: 0;
-  opacity: 0.65;
-}
-
-/* 窄屏：略缩小以保持单行 */
-@media (max-width: 520px) {
-  .bottom-bar {
-    width: min(96vw, 640px);
-    gap: 2px;
-    padding: 6px 8px;
-    min-height: 56px;
-  }
-  .bot-btn {
-    min-width: 42px;
-    height: 46px;
-    padding: 0 3px;
-    gap: 2px;
-  }
-  .bot-btn svg { width: 17px; height: 17px; }
-  .bot-label {
-    font-size: 9px;
-    letter-spacing: 0.04em;
-  }
-  .bot-divider {
-    height: 18px;
-    margin: 0 1px;
-  }
-}
-.highlighter-btn.active {
-  background: rgba(255, 255, 0, 0.25);
-  color: #b8860b;
-}
-.highlighter-colors {
-  margin: 0;
-}
-.highlighter-color-btn {
-  width: 14px;
-  height: 14px;
-  border: 2px solid rgba(0,0,0,0.2);
-}
-.highlighter-color-btn.active {
-  border-color: #333;
-  box-shadow: 0 0 0 2px #fff, 0 0 0 3px #333;
-}
-.danger-btn:hover {
-  background: rgba(255, 77, 79, 0.15);
-  color: #ff4d4f;
-}
-.annotation-width {
-  display: flex; flex-direction: column; align-items: center; gap: 3px; margin: 2px 0;
-}
-.width-btn {
-  width: 20px; height: 20px; border: none; border-radius: 4px;
-  background: rgba(0,0,0,0.06); cursor: pointer; font-size: 14px; color: #555;
-  display: flex; align-items: center; justify-content: center;
-  transition: all 0.15s; padding: 0;
-}
-.width-btn:hover { background: rgba(24,144,255,0.15); color: #1890ff; }
-.width-value {
-  font-size: 10px; font-weight: 500; color: #555;
-  text-align: center; font-variant-numeric: tabular-nums;
-}
-.theme-dark .fullscreen-btn-float {
-  background: rgba(20,28,50,0.85);
-  border-color: rgba(60,100,200,0.2);
-  color: #c8daf8;
-}
-.theme-dark .zoom-btn { background: rgba(255,255,255,0.1); color: #c8daf8; }
-.theme-dark .zoom-btn:hover { background: rgba(24,144,255,0.2); color: #1890ff; }
-.theme-dark .zoom-slider { background: transparent; accent-color: #1890ff; }
-.theme-dark .zoom-slider::-webkit-slider-runnable-track { background: rgba(255,255,255,0.15); }
-.theme-dark .zoom-slider::-webkit-slider-thumb { background: #1890ff; border-color: rgba(60,100,200,0.3); }
-.theme-dark .zoom-slider::-moz-range-track { background: rgba(255,255,255,0.15); }
-.theme-dark .zoom-label { color: #c8daf8; }
-.fullscreen-btn { padding: 6px; display: flex; align-items: center; justify-content: center; }
-.fullscreen-btn:hover { background: rgba(24,144,255,0.1); border-color: #1890ff; }
-
-
-/* 划线笔记浮动工具栏 */
-.hl-toolbar {
-  position: absolute; z-index: 50;
-  transform: translateX(-50%) translateY(-100%);
-  background: #fff; border-radius: 10px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.18);
-  padding: 8px 10px;
-  display: flex; flex-direction: column; gap: 6px;
-  pointer-events: auto;
-}
-.hl-toolbar::after {
-  content: ''; position: absolute; bottom: -6px; left: 50%;
-  transform: translateX(-50%);
-  width: 0; height: 0;
-  border-left: 6px solid transparent; border-right: 6px solid transparent;
-  border-top: 6px solid #fff;
-}
-.hl-colors { display: flex; gap: 6px; justify-content: center; }
-.hl-color-btn {
-  width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent;
-  cursor: pointer; transition: all 0.15s; padding: 0;
-}
-.hl-color-btn:hover { transform: scale(1.15); }
-.hl-color-btn.active { border-color: #333; box-shadow: 0 0 0 2px #fff, 0 0 0 3px #333; }
-.hl-actions { display: flex; gap: 6px; justify-content: center; }
-.hl-btn {
-  padding: 3px 12px; border: 1px solid #ddd; border-radius: 6px;
-  background: #fff; cursor: pointer; font-size: 12px; color: #555;
-  transition: all 0.15s;
-}
-.hl-btn:hover { background: #f5f5f5; }
-.hl-btn-save { background: #1890ff; color: #fff; border-color: #1890ff; }
-.hl-btn-save:hover { background: #40a9ff; }
-.hl-note-input-wrap { padding: 2px 0; }
-.hl-note-input {
-  width: 180px; border: 1px solid #ddd; border-radius: 6px; padding: 4px 8px;
-  font-size: 12px; resize: none; outline: none; font-family: inherit;
-}
-.hl-note-input:focus { border-color: #1890ff; }
-
-/* 正文中的高亮标记 */
-.reader-content mark.hl {
-  position: relative; cursor: pointer;
-  background: transparent;
-  border-bottom: 2px solid var(--hl-color);
-}
-.reader-content mark.hl::before {
-  content: ''; position: absolute; inset: 0;
-  background: var(--hl-color);
-  opacity: 0.25; border-radius: 2px;
-  pointer-events: none;
-  z-index: -1;
-}
-
-/* 划线笔记面板 */
-.annotations-panel { min-height: 100px; }
-.annotations-filter { margin-bottom: 8px; }
-.annotation-filter-select {
-  width: 100%; height: 32px; border: 1px solid #e2e8f0; border-radius: 8px;
-  padding: 0 10px; font-size: 12px; color: #475569; background: rgba(255,255,255,0.8);
-  cursor: pointer; outline: none; font-family: inherit;
-  transition: border-color 0.2s;
-}
-.annotation-filter-select:hover { border-color: #3b82f6; }
-.annotation-filter-select:focus { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59,130,246,0.1); }
-.annotations-list { display: flex; flex-direction: column; gap: 10px; }
-.annotation-item {
-  padding: 10px 12px; border-radius: 8px; border: 1px solid #f0f0f0;
-  background: #fafafa;
-}
-.annotation-hd {
-  display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
-}
-.annotation-color {
-  width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
-}
-.annotation-chapter { font-size: 11px; color: #999; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.annotation-del {
-  width: 18px; height: 18px; border: none; background: rgba(0,0,0,0.05);
-  border-radius: 4px; cursor: pointer; font-size: 10px; color: #999;
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-}
-.annotation-del:hover { background: #ff4d4f; color: #fff; }
-.annotation-text {
-  font-size: 14px; color: #333; line-height: 1.5;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-}
-.annotation-note {
-  margin-top: 6px; font-size: 12px; color: #888;
-  padding: 4px 8px; background: rgba(0,0,0,0.03); border-radius: 4px;
-}
-.empty-hint { font-size: 12px; color: #aaa; margin-top: 4px; }
-
-/* 书签面板 */
-.bookmarks-panel { min-height: 100px; }
-.bookmarks-actions { margin-bottom: 12px; }
-.bm-add-btn {
-  width: 100%; padding: 8px; border: 1px dashed #ccc;
-  border-radius: 8px; background: transparent; cursor: pointer;
-  font-size: 13px; color: #666; transition: all 0.15s;
-}
-.bm-add-btn:hover { border-color: #1890ff; color: #1890ff; background: rgba(24,144,255,0.06); }
-.bookmarks-list { display: flex; flex-direction: column; gap: 6px; }
-.bookmark-item {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 10px; border-radius: 8px; border: 1px solid #f0f0f0;
-  background: #fafafa; cursor: pointer; transition: all 0.15s;
-}
-.bookmark-item:hover { background: rgba(24,144,255,0.06); border-color: rgba(24,144,255,0.2); }
-.bookmark-icon { color: #1890ff; flex-shrink: 0; display: flex; }
-.bookmark-info { flex: 1; min-width: 0; }
-.bookmark-title { font-size: 14px; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bookmark-del {
-  width: 18px; height: 18px; border: none; background: rgba(0,0,0,0.05);
-  border-radius: 4px; cursor: pointer; font-size: 10px; color: #999;
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-}
-.bookmark-del:hover { background: #ff4d4f; color: #fff; }
-
-/* ===== 右侧面板 ===== */
-/* ===== 底部弹出面板 ===== */
-.bottom-panel {
-  position: fixed;
-  bottom: 92px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(92vw, 390px);
-  max-height: min(48vh, 460px);
-  background: rgba(255, 252, 246, 0.88);
-  backdrop-filter: blur(24px) saturate(1.1);
-  -webkit-backdrop-filter: blur(24px) saturate(1.1);
-  border-radius: var(--qr-radius-xl);
-  border: 1px solid var(--qr-border);
-  box-shadow: var(--qr-shadow-lg);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  z-index: 110;
-}
-.bottom-panel-hd {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--qr-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--qr-text-primary);
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.reader-view .bottom-panel.readAloud {
-  width: min(94vw, 410px);
-  max-height: min(76vh, 690px, calc(100dvh - 112px));
-  background: var(--qr-surface-solid);
-}
-.bottom-panel.readAloud .bottom-panel-bd { padding: 16px; }
-.close-btn {
-  width: 32px; height: 32px;
-  border: none;
-  background: rgba(31,41,55,0.05);
-  border-radius: 999px;
-  cursor: pointer;
-  color: var(--qr-text-secondary);
-  display: flex; align-items: center; justify-content: center;
-  transition: all 0.2s;
-}
-.close-btn:hover { background: rgba(31,41,55,0.09); color: var(--qr-text-primary); }
-.close-btn:active { transform: scale(0.92); }
-.bottom-panel-bd { flex: 1; overflow-y: auto; padding: 12px; min-height: 0; }
-
-/* 过渡动画 */
-.panel-slide-up-enter-active, .panel-slide-up-leave-active { transition: transform 0.3s cubic-bezier(0.4,0,0.2,1), opacity 0.25s cubic-bezier(0.4,0,0.2,1); }
-.panel-slide-up-enter-from, .panel-slide-up-leave-to { transform: translateX(-50%) translateY(100%); opacity: 0; }
-
-/* ===== 紧凑面板卡片 ===== */
-.panel-card {
-  background: rgba(255, 255, 255, 0.58);
-  border: 1px solid var(--qr-border);
-  border-radius: var(--qr-radius-md);
-  padding: 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.panel-card + .panel-card { margin-top: 10px; }
-.card-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--qr-text-secondary);
-  text-transform: none;
-  letter-spacing: 0.3px;
-  margin-bottom: -2px;
-}
-.panel-card.card-danger { border-color: rgba(239,68,68,0.15); }
-
-/* ===== 朗读面板 - 水平紧凑布局 ===== */
-
-/* ===== 书架面板 ===== */
-.shelf-panel { min-height: 120px; }
-/* 头部 "返回书架" 按钮 */
-.shelf-goto-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border: 1px solid rgba(0,0,0,0.08);
-  border-radius: 6px;
-  background: rgba(255,255,255,0.6);
-  color: #64748b;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: all 0.15s;
-  line-height: 1;
-}
-.shelf-goto-btn:hover {
-  border-color: #3b82f6;
-  color: #3b82f6;
-  background: rgba(59,130,246,0.06);
-}
-.panel-hd-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.shelf-grid { display: flex; flex-direction: column; gap: 6px; }
-.shelf-card {
-  display: flex; flex-direction: row; align-items: center; gap: 12px;
-  padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.04);
-  cursor: pointer; transition: all 0.2s; background: rgba(255,255,255,0.6);
-}
-.shelf-card:hover { border-color: #3b82f6; background: rgba(59,130,246,0.06); transform: translateX(2px); box-shadow: 0 2px 8px rgba(59,130,246,0.1); }
-.shelf-cover-img {
-  width: 40px; height: 54px; border-radius: 5px; overflow: hidden; flex-shrink: 0; position: relative;
-  background: #f0f0f0; box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-}
-.shelf-cover-img img { width: 100%; height: 100%; object-fit: cover; }
-.shelf-format-tag {
-  position: absolute; top: 2px; left: 2px;
-  font-size: 8px; font-weight: 700; color: #fff; letter-spacing: 0.3px;
-  background: rgba(0,0,0,0.5); border-radius: 3px; padding: 1px 3px;
-  backdrop-filter: blur(4px); line-height: 1.2;
-}
-.shelf-progress-track {
-  position: absolute; bottom: 0; left: 0; right: 0; height: 3px;
-  background: rgba(0,0,0,0.15);
-}
-.shelf-progress-fill {
-  height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa);
-  border-radius: 0 2px 0 0; transition: width 0.3s;
-}
-.shelf-info { text-align: left; width: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 2px; }
-.shelf-name { font-size: 13px; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; line-height: 1.3; }
-.shelf-author { font-size: 11px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
-.shelf-meta { display: flex; gap: 8px; align-items: center; }
-.shelf-pct { font-size: 11px; font-weight: 600; color: #3b82f6; }
-.shelf-time { font-size: 10px; color: #94a3b8; }
-
-/* ===== 设置面板 - 紧凑网格 ===== */
-.settings-panel { display: flex; flex-direction: column; gap: 0; }
-.setting-group { display: flex; flex-direction: column; gap: 6px; }
-.setting-group + .setting-group { margin-top: 8px; }
-.setting-group:last-child { margin-bottom: 0; }
-.group-label {
-  font-size: 11px; color: #64748b; font-weight: 500;
-  letter-spacing: 0.3px;
-}
-.group-value {
-  display: inline-block; min-width: 16px; text-align: center;
-  font-size: 11px; font-weight: 700; color: #3b82f6;
-  background: rgba(59,130,246,0.08); border-radius: 4px;
-  padding: 0 4px; margin-left: 4px; font-variant-numeric: tabular-nums;
-}
-
-/* 紧凑 +/- 控制按钮 — Calm paper chip */
-.size-control { display: flex; align-items: center; gap: 8px; }
-.size-control button {
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--qr-border, rgba(143, 105, 62, 0.16));
-  border-radius: 10px;
-  background: var(--qr-surface-solid, #fffaf2);
-  cursor: pointer;
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--qr-text-secondary, #667085);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition:
-    border-color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-  font-family: inherit;
-  -webkit-tap-highlight-color: transparent;
-}
-.size-control button:hover {
-  border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 50%, transparent);
-  color: var(--qr-primary, #3b82f6);
-  background: var(--qr-primary-soft, rgba(59, 130, 246, 0.1));
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.12);
-}
-.size-control button:focus { outline: none; }
-.size-control button:focus-visible {
-  box-shadow: var(--qr-focus, 0 0 0 3px rgba(59, 130, 246, 0.22));
-}
-.size-control button:active { transform: scale(0.94); }
-.size-dots { flex: 1; display: flex; gap: 6px; justify-content: center; }
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--qr-border-strong, rgba(143, 105, 62, 0.28)) 70%, transparent);
-  transition:
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-}
-.dot.active {
-  background: var(--qr-primary, #3b82f6);
-  box-shadow: 0 0 0 3px var(--qr-primary-soft, rgba(59, 130, 246, 0.18));
-  transform: scale(1.15);
-}
-
-/* 字重选项（设置面板若启用） */
-.weight-btn {
-  padding: 6px 12px;
-  border: 1px solid var(--qr-border, rgba(143, 105, 62, 0.16));
-  border-radius: 999px;
-  background: var(--qr-surface-solid, #fffaf2);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--qr-text-secondary, #667085);
-  letter-spacing: 0.04em;
-  transition:
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif;
-}
-.weight-btn:hover {
-  border-color: var(--qr-border-strong, rgba(143, 105, 62, 0.28));
-  color: var(--qr-text-primary, #1f2937);
-}
-.weight-btn.active {
-  border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 55%, transparent);
-  background: var(--qr-primary-soft, rgba(59, 130, 246, 0.1));
-  color: var(--qr-primary, #3b82f6);
-  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.12);
-  font-weight: 600;
-}
-.weight-btn:active { transform: scale(0.97); }
-
-/* 设置两列布局 */
-.settings-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.settings-grid .panel-card { margin-top: 0; }
-
-/* 阅读方式切换 — 分段控件 */
-.mode-switch {
-  display: inline-flex;
-  gap: 2px;
-  background: var(--qr-surface-muted, #f3eadc);
-  border: 1px solid var(--qr-border, rgba(143, 105, 62, 0.16));
-  border-radius: 999px;
-  padding: 3px;
-  width: fit-content;
-}
-.mode-btn {
-  padding: 7px 16px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--qr-text-muted, #98a2b3);
-  transition:
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif;
-  letter-spacing: 0.06em;
-  min-height: 32px;
-  -webkit-tap-highlight-color: transparent;
-}
-.mode-btn:focus { outline: none; }
-.mode-btn:focus-visible {
-  box-shadow: var(--qr-focus, 0 0 0 3px rgba(59, 130, 246, 0.22));
-}
-.mode-btn.active {
-  background: var(--qr-surface-solid, #fffaf2);
-  color: var(--qr-primary, #3b82f6);
-  box-shadow: 0 1px 3px rgba(92, 64, 35, 0.08), 0 1px 0 rgba(255,255,255,0.7) inset;
-  font-weight: 600;
-}
-.mode-btn:hover:not(.active) {
-  color: var(--qr-text-secondary, #667085);
-  background: color-mix(in srgb, var(--qr-surface-solid, #fff) 45%, transparent);
-}
-.mode-btn:active { transform: scale(0.97); }
-
-/* 主题切换 — 预览色块药丸 */
-.theme-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-.theme-btn {
-  height: 36px;
-  border: 1.5px solid transparent;
-  border-radius: 999px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition:
-    transform var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1));
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif;
-  letter-spacing: 0.04em;
-  -webkit-tap-highlight-color: transparent;
-}
-.theme-btn:focus { outline: none; }
-.theme-btn:focus-visible {
-  box-shadow: var(--qr-focus, 0 0 0 3px rgba(59, 130, 246, 0.22));
-}
-.theme-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(92, 64, 35, 0.1); }
-.theme-btn:active { transform: translateY(0) scale(0.97); }
-.theme-grid .theme-btn:first-child { background: #fffaf2; color: #2a2a2a; border-color: rgba(143, 105, 62, 0.18); }
-.theme-grid .theme-btn:first-child.active { border-color: #3a3228; box-shadow: 0 0 0 1px #3a3228, 0 2px 8px rgba(0,0,0,0.08); }
-.theme-grid .theme-btn:nth-child(2) { background: linear-gradient(165deg, #121a32 0%, #070b14 100%); color: #c8daf8; border-color: rgba(100, 140, 220, 0.28); }
-.theme-grid .theme-btn:nth-child(2).active { border-color: #7cb3f5; box-shadow: 0 0 0 1px #7cb3f5, 0 2px 12px rgba(124, 179, 245, 0.35); }
-.theme-grid .theme-btn:nth-child(3) { background: #e8f0e3; color: #3a5a3a; border-color: #c8dba0; }
-.theme-grid .theme-btn:nth-child(3).active { border-color: #5a9e42; box-shadow: 0 0 0 1px #5a9e42, 0 2px 10px rgba(90,158,66,0.28); }
-.theme-grid .theme-btn:nth-child(4) { background: #ede0c8; color: #3d2a00; border-color: #d4c5a9; }
-.theme-grid .theme-btn:nth-child(4).active { border-color: #8b6914; box-shadow: 0 0 0 1px #8b6914, 0 2px 10px rgba(139,105,20,0.25); }
-
-/* 字体风格 — 纸感芯片 */
-.font-family-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.font-btn {
-  flex: 0 0 auto;
-  padding: 6px 12px;
-  border: 1px solid var(--qr-border, rgba(143, 105, 62, 0.16));
-  border-radius: 999px;
-  background: var(--qr-surface-solid, #fffaf2);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--qr-text-secondary, #667085);
-  text-align: center;
-  white-space: nowrap;
-  letter-spacing: 0.02em;
-  transition:
-    border-color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    background var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    color var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    box-shadow var(--qr-transition-fast, 160ms cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-  -webkit-tap-highlight-color: transparent;
-}
-.font-btn:hover {
-  border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 45%, transparent);
-  color: var(--qr-primary, #3b82f6);
-  background: var(--qr-primary-soft, rgba(59, 130, 246, 0.08));
-}
-.font-btn.active {
-  border-color: color-mix(in srgb, var(--qr-primary, #3b82f6) 55%, transparent);
-  background: var(--qr-primary-soft, rgba(59, 130, 246, 0.12));
-  color: var(--qr-primary, #3b82f6);
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.12);
-}
-.font-btn:focus { outline: none; }
-.font-btn:focus-visible {
-  box-shadow: var(--qr-focus, 0 0 0 3px rgba(59, 130, 246, 0.22));
-}
-.font-btn:active { transform: scale(0.97); }
-
-/* 危险按钮 */
-.danger-btn {
-  width: 100%;
-  padding: 10px 14px; border: 1.5px solid #fecaca; border-radius: 10px;
-  background: rgba(254,242,242,0.8); cursor: pointer; font-size: 13px; color: #ef4444;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif;
-}
-.danger-btn:hover {
-  background: #ef4444; color: #fff; border-color: #ef4444;
-  box-shadow: 0 4px 12px rgba(239,68,68,0.3);
-  transform: translateY(-1px);
-}
-.danger-btn:active { transform: scale(0.98); }
-
-/* 段落高亮 - 朗读追踪 */
-.reader-content p.read-aloud-active,
-.reader-page-mode .page-paragraph.read-aloud-active {
-  background: rgba(24,144,255,0.12);
-  border-left: 3px solid #1890ff;
-  padding-left: 12px;
-  border-radius: 0 4px 4px 0;
-  transition: all 0.3s ease;
-  box-shadow: inset 0 0 0 1px rgba(24,144,255,0.06);
-}
-
-/* 朗读期间段落可点击提示 */
-.reader-content p.clickable-during-tts,
-.reader-page-mode .page-paragraph.clickable-during-tts {
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-.reader-content p.clickable-during-tts:hover:not(.read-aloud-active),
-.reader-page-mode .page-paragraph.clickable-during-tts:hover:not(.read-aloud-active) {
-  background: rgba(24,144,255,0.06);
-  border-left: 2px solid rgba(24,144,255,0.4);
-  padding-left: 13px;
-}
-/* Highlighting must not change a measured page's line wrapping. */
-.reader-page-mode .page-paragraph.read-aloud-active,
-.reader-page-mode .page-paragraph.clickable-during-tts:hover:not(.read-aloud-active) {
-  border-left: 0;
-  padding-left: 0;
-  box-shadow: inset 3px 0 0 rgba(24,144,255,0.6);
-}
-.theme-dark .reader-content p.read-aloud-active,
-.theme-dark .reader-page-mode .page-paragraph.read-aloud-active {
-  background: rgba(24,144,255,0.2);
-  border-left-color: #40a9ff;
-  box-shadow: inset 0 0 0 1px rgba(64,169,255,0.1);
-}
-.theme-dark .chapter-end-nav {
-  border-top-color: rgba(255,255,255,0.08);
-}
-.theme-dark .chapter-end-btn {
-  background: linear-gradient(180deg, rgba(20,28,50,0.8) 0%, rgba(8,12,28,0.8) 100%);
-  border-color: rgba(60,100,200,0.2);
-  color: #8ea4c4;
-  box-shadow: 0 3px 0 rgba(0,0,0,0.3), 0 2px 6px rgba(0,0,0,0.2);
-}
-.theme-dark .chapter-end-btn:hover:not(:disabled) {
-  border-color: #40a9ff;
-  color: #40a9ff;
-  background: linear-gradient(180deg, rgba(64,169,255,0.15) 0%, rgba(64,169,255,0.08) 100%);
-  box-shadow: 0 3px 0 rgba(64,169,255,0.4), 0 4px 12px rgba(64,169,255,0.2);
-}
-.theme-dark .chapter-end-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 rgba(0,0,0,0.3), 0 1px 3px rgba(0,0,0,0.2);
-}
-.theme-dark .chapter-end-divider {
-  background: rgba(255,255,255,0.1);
-}
-
-/* 全屏导航 - 底部悬浮，鼠标靠近底部时显示 */
-.fullnav { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; z-index: 100; padding: 6px; background: rgba(0,0,0,0.4); backdrop-filter: blur(10px); border-radius: 12px; box-shadow: 0 8px 20px rgba(0,0,0,0.3); opacity: 0; pointer-events: none; transition: opacity 0.3s ease; }
-.fullnav.visible { opacity: 1; pointer-events: auto; }
-.fullnav .nav-btn { padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.4); background: rgba(255,255,255,0.15); color: #fff; cursor: pointer; font-size: 14px; font-weight: 500; font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif; box-shadow: 0 4px 12px rgba(0,0,0,0.3); transition: all 0.2s; display: flex; align-items: center; }
-.fullnav .nav-btn:hover:not(:disabled) { background: rgba(255,255,255,0.35); transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,0.4); border-color: #fff; }
-.fullnav .nav-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.full-chapter-wrapper { display: flex; align-items: center; min-width: 60px; justify-content: center; }
-.chapter-indicator.full-screen {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  color: #fff;
-  font-family: 'Georgia', 'Times New Roman', serif;
-  font-size: 15px;
-  font-weight: 600;
-  padding: 4px 10px;
-  cursor: pointer;
-  transition: background 0.2s;
-  border-radius: 6px;
-  letter-spacing: 0.5px;
-}
-.chapter-indicator.full-screen:hover { background: rgba(255,255,255,0.15); }
-
-.chapter-jump-input-wrapper.full-screen { width: 70px; }
-.chapter-input.full-screen {
-  width: 100%;
-  background: rgba(255,255,255,0.15);
-  border: 1px solid rgba(255,255,255,0.4);
-  border-radius: 6px;
-  padding: 4px 6px;
-  font-size: 14px;
-  font-family: 'Georgia', serif;
-  color: #fff;
-  text-align: center;
-  outline: none;
-}
-.chapter-input.full-screen::placeholder { color: rgba(255,255,255,0.5); }
-
-/* 全屏目录按钮 */
-.toc-float { position: fixed; left: 12px; top: 50%; transform: translateY(-50%); z-index: 110; padding: 6px 10px; border-radius: 6px; border: none; background: rgba(0,0,0,0.4); color: #fff; cursor: pointer; font-size: 12px; }
-
-/* 全屏目录浮层 */
-.full-toc-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; padding: 20px; }
-.full-toc { width: 100%; max-width: 360px; max-height: 70vh; background: #fff; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
-.full-toc-hd { padding: 10px 14px; border-bottom: 1px solid #eee; display: flex; align-items: center; justify-content: space-between; font-size: 14px; flex-shrink: 0; }
-.full-toc-bd { flex: 1; overflow-y: auto; padding: 6px 0; }
-.full-toc-item { display: flex; align-items: center; gap: 6px; padding: 8px 12px; cursor: pointer; font-size: 15px; }
-.full-toc-item .toc-icon { width: 14px; height: 14px; color: #999; flex-shrink: 0; display: block; margin-top: 1px; }
-.full-toc-item.active { background: rgba(24,144,255,0.1); border-left: 3px solid #1890ff; font-weight: 600; }
-.full-toc-item.active .toc-icon { color: #1890ff; }
-
-/* 主题适配 - 月光风格（透明背景，让 body 星空透过） */
-.theme-dark {
-  background: transparent;
-  color: #c8daf8;
-  position: relative;
-}
-.theme-dark .reader-sidebar { background: rgba(8, 12, 28, 0.78); border-color: rgba(60,100,200,0.15); color: #c8daf8; }
-.theme-dark .sidebar-header { border-color: rgba(60,100,200,0.15); color: #c8daf8; }
-.theme-dark .toc-item { color: #c8daf8; }
-.theme-dark .toc-item:hover { background: rgba(124, 179, 245, 0.08); }
-.theme-dark .toc-item.active { background: rgba(24,144,255,0.15); border-left-color: #1890ff; color: #c8daf8; }
-.theme-dark .toc-icon { color: #8ea4c4; }
-.theme-dark .collapse-btn { color: #8ea4c4; }
-.theme-dark .collapse-btn:hover { background: rgba(24,144,255,0.2); color: #1890ff; }
-.theme-dark .hl-toolbar { background: rgba(20,28,50,0.7); border-color: rgba(60,100,200,0.2); }
-.theme-dark .hl-toolbar::after { border-top-color: rgba(20,28,50,0.7); }
-.theme-dark .hl-btn { background: rgba(60,100,200,0.1); border-color: rgba(60,100,200,0.25); color: #c8daf8; }
-.theme-dark .hl-btn:hover { background: rgba(60,100,200,0.2); }
-.theme-dark .hl-btn-save { background: #1890ff; color: #fff; border-color: #1890ff; }
-.theme-dark .hl-btn-save:hover { background: #40a9ff; }
-.theme-dark .hl-note-input { background: rgba(60,100,200,0.1); border-color: rgba(60,100,200,0.2); color: #c8daf8; }
-.theme-dark .hl-note-input:focus { border-color: #1890ff; }
-.theme-dark .home-btn, .theme-dark .library-btn {
-  background: rgba(255,255,255,0.1);
-  border-color: rgba(255,255,255,0.2);
-  color: #c8daf8;
-}
-.theme-dark .home-btn:hover, .theme-dark .library-btn:hover {
-  background: rgba(255,255,255,0.18);
-  border-color: rgba(255,255,255,0.3);
-  color: #c8daf8;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-}
-.theme-dark .tool-btn {
-  background: transparent;
-  color: #94a3b8;
-}
-.theme-dark .tool-btn:hover {
-  background: rgba(255,255,255,0.08);
-  color: #e2e8f0;
-}
-.theme-dark .tool-btn:active {
-  transform: translateY(0) scale(0.96);
-}
-.theme-dark .tool-btn.active {
-  background: rgba(59,130,246,0.15);
-  color: #60a5fa;
-}
-.theme-dark .bot-btn {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: #8ea4c4;
-}
-.theme-dark .bot-label { color: #b6c8e8; }
-.theme-dark .bot-btn:hover {
-  background: rgba(100, 140, 220, 0.12);
-  border-color: rgba(100, 150, 255, 0.22);
-  box-shadow: 0 2px 12px rgba(80, 120, 220, 0.12);
-  color: #e8d8c0;
-}
-.theme-dark .bot-btn:hover .bot-label { color: #e8d8c0; }
-.theme-dark .bot-btn.active {
-  background: rgba(80, 120, 220, 0.16);
-  border-color: rgba(124, 179, 245, 0.35);
-  box-shadow: 0 1px 0 rgba(160, 190, 255, 0.08) inset, 0 2px 10px rgba(60, 100, 200, 0.15);
-  color: #c8daf8;
-}
-.theme-dark .bot-btn.active .bot-label { color: #dce8ff; }
-.theme-dark .bot-btn.active::after { background: #7cb3f5; }
-.theme-dark .bot-btn.tts-playing {
-  background: rgba(196, 168, 74, 0.12);
-  border-color: rgba(196, 168, 74, 0.4);
-  box-shadow: 0 0 0 1px rgba(196, 168, 74, 0.12), 0 0 16px rgba(196, 168, 74, 0.18);
-  color: #d4a040;
-}
-.theme-dark .bot-btn.tts-playing .bot-label { color: #d4a040; letter-spacing: 0.12em; }
-.theme-dark .bot-btn.tts-playing::after { background: #d4a040; }
-.theme-dark .bot-btn.tts-paused {
-  background: rgba(196, 168, 74, 0.08);
-  border-color: rgba(196, 168, 74, 0.28);
-  color: #d4a040;
-}
-.theme-dark .bot-btn.tts-paused .bot-label { color: #d4a040; }
-.theme-dark .bot-divider {
-  background: linear-gradient(180deg, transparent, rgba(100, 140, 220, 0.35), transparent);
-}
-.theme-dark .tool-btn.active::before { background: #60a5fa; }
-.theme-dark .annotation-item { background: rgba(20,28,50,0.7); border-color: rgba(60,100,200,0.15); }
-.theme-dark .annotation-text { color: #c8daf8; }
-.theme-dark .annotation-note { color: #8ea4c4; background: rgba(255,255,255,0.05); }
-.theme-dark .annotation-chapter { color: #8ea4c4; }
-.theme-dark .shelf-name { color: #e2e8f0; }
-.theme-dark .shelf-author { color: #64748b; }
-.theme-dark .shelf-pct { color: #60a5fa; }
-.theme-dark .shelf-time { color: #64748b; }
-.theme-dark .shelf-format-tag { background: rgba(0,0,0,0.6); }
-.theme-dark .shelf-progress-track { background: rgba(255,255,255,0.15); }
-.theme-dark .annotation-filter-select { background: rgba(255,255,255,0.05); border-color: rgba(255,255,255,0.1); color: #e2e8f0; }
-.theme-dark .annotation-filter-select:hover { border-color: #60a5fa; }
-.theme-dark .group-value { color: #60a5fa; background: rgba(96,165,250,0.12); }
-.theme-dark .bookmark-item { background: rgba(10,15,40,0.7); border-color: rgba(60,100,200,0.1); }
-.theme-dark .bookmark-item:hover { background: rgba(60,100,200,0.08); border-color: rgba(80,120,220,0.2); }
-.theme-dark .bookmark-title { color: #c8daf8; }
-.theme-dark .bm-add-btn { border-color: rgba(60,100,200,0.15); color: #8ea4c4; }
-.theme-dark .bm-add-btn:hover { border-color: #7ca3f5; color: #7ca3f5; background: rgba(124,163,245,0.1); }
-.theme-dark .bottom-panel, .theme-dark .full-toc { background: rgba(8,12,28,0.4); border-color: rgba(60,100,200,0.08); backdrop-filter: blur(28px) saturate(1.4); }
-.theme-dark .bottom-panel-hd { border-color: rgba(60,100,200,0.06); color: #c8daf8; }
-.theme-dark .bottom-bar {
-  background: rgba(8, 12, 28, 0.55);
-  border-color: rgba(100, 140, 220, 0.14);
-  backdrop-filter: blur(28px) saturate(1.55);
-  -webkit-backdrop-filter: blur(28px) saturate(1.55);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(120, 160, 255, 0.06) inset;
-}
-.theme-dark .close-btn { background: rgba(60,100,200,0.06); color: #8ea4c4; }
-.theme-dark .close-btn:hover { background: rgba(60,100,200,0.12); color: #c8daf8; }
-.theme-dark .panel-card { background: rgba(60,100,200,0.04); border-color: rgba(60,100,200,0.08); }
-/* 朗读面板 - 暗色适配 */
-.theme-dark .settings-panel {
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--qr-text-primary);
-}
-.theme-dark .setting-group {
-  border-color: rgba(255, 255, 255, 0.04);
-}
-.theme-dark .group-label {
-  color: #94a3b8;
-}
-.theme-dark .mode-switch {
-  background: rgba(255, 255, 255, 0.06);
-}
-.theme-dark .mode-btn {
-  color: #94a3b8;
-}
-.theme-dark .mode-btn.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: #60a5fa;
-}
-.theme-dark .size-control button {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
-  color: #94a3b8;
-}
-.theme-dark .size-control button:hover {
-  border-color: #60a5fa;
-  color: #60a5fa;
-  background: rgba(96, 165, 250, 0.08);
-}
-.theme-dark .size-dots .dot {
-  background: rgba(255, 255, 255, 0.12);
-}
-.theme-dark .size-dots .dot.active {
-  background: linear-gradient(135deg, #60a5fa 0%, #3b82f6 100%);
-  box-shadow: 0 2px 6px rgba(96, 165, 250, 0.4);
-}
-.theme-dark .font-btn {
-  border-color: rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
-  color: #94a3b8;
-}
-.theme-dark .font-btn:hover {
-  border-color: #60a5fa;
-  color: #60a5fa;
-}
-.theme-dark .font-btn.active {
-  border-color: #60a5fa;
-  background: rgba(96, 165, 250, 0.1);
-  color: #60a5fa;
-}
-.theme-dark .danger-btn {
-  border-color: rgba(239, 68, 68, 0.25);
-  background: rgba(239, 68, 68, 0.08);
-  color: #f87171;
-}
-.theme-dark .danger-btn:hover {
-  background: #dc2626;
-  color: #fff;
-}
-
-
-/* 护眼模式 — 树影光斑（透明底，让 body 光斑透过） */
-.theme-green { background: transparent; color: #3a5a3a; }
-.theme-green .reader-toolbar { background: rgba(232,240,227,0.82); border-color: #d4e8c8; }
-.theme-green .reader-sidebar { background: rgba(232,240,227,0.82); border-color: #d4e8c8; }
-.theme-green .sidebar-header { border-color: #d4e8c8; }
-.theme-green .toc-item { color: #3a5a3a; }
-.theme-green .toc-item:hover { background: rgba(46,74,46,0.08); }
-.theme-green .toc-item.active { background: rgba(90,158,66,0.12); border-left-color: #5a9e42; color: #1e3a1e; }
-.theme-green .toc-icon { color: #8aaa80; }
-.theme-green .collapse-btn { color: #7aa86a; }
-.theme-green .collapse-btn:hover { background: rgba(90,158,66,0.12); color: #5a9e42; }
-.theme-green .hl-toolbar { background: #e8f0e3; border-color: #d4e8c8; }
-.theme-green .hl-toolbar::after { border-top-color: #e8f0e3; }
-.theme-green .hl-btn { background: #f0f7eb; border-color: #c8dba0; color: #3a5a3a; }
-.theme-green .hl-btn:hover { background: #d8e8d0; }
-.theme-green .hl-btn-save { background: #5a9e42; color: #fff; border-color: #5a9e42; }
-.theme-green .hl-btn-save:hover { background: #6db85a; }
-.theme-green .hl-note-input { background: #f0f7eb; border-color: #c8dba0; color: #3a5a3a; }
-.theme-green .hl-note-input:focus { border-color: #5a9e42; }
-.theme-green .annotation-item { background: #f0f7eb; border-color: #d4e8c8; }
-.theme-green .annotation-text { color: #3a5a3a; }
-.theme-green .annotation-note { color: #6a8a6a; background: rgba(46,74,46,0.06); }
-.theme-green .annotation-chapter { color: #8aaa80; }
-.theme-green .bookmark-item { background: #f0f7eb; border-color: #d4e8c8; }
-.theme-green .bookmark-item:hover { background: rgba(90,158,66,0.08); border-color: rgba(90,158,66,0.2); }
-.theme-green .bookmark-title { color: #3a5a3a; }
-.theme-green .bm-add-btn { border-color: #c8dba0; color: #7aa86a; }
-.theme-green .bm-add-btn:hover { border-color: #5a9e42; color: #5a9e42; background: rgba(90,158,66,0.06); }
-.theme-green .bottom-bar {
-  background: rgba(232, 240, 227, 0.78);
-  border-color: rgba(90, 158, 66, 0.22);
-  backdrop-filter: blur(22px) saturate(1.4);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
-  box-shadow: 0 10px 28px rgba(46, 74, 46, 0.1), 0 1px 0 rgba(255,255,255,0.55) inset;
-}
-.theme-green .bot-label { color: #3a5a3a; }
-.theme-green .bot-btn:hover {
-  background: rgba(90, 158, 66, 0.1);
-  border-color: rgba(90, 158, 66, 0.25);
-}
-.theme-green .bot-btn:hover .bot-label { color: #2d4a2d; }
-.theme-green .bot-btn.active {
-  background: rgba(232, 248, 220, 0.95);
-  border-color: rgba(90, 158, 66, 0.4);
-  box-shadow: 0 1px 0 rgba(255,255,255,0.6) inset, 0 2px 8px rgba(90, 158, 66, 0.12);
-}
-.theme-green .bot-btn.active .bot-label { color: #2e7a38; }
-.theme-green .bot-btn.active::after { background: #5a9e42; }
-.theme-green .bot-divider {
-  background: linear-gradient(180deg, transparent, rgba(90, 158, 66, 0.35), transparent);
-}
-.theme-green .bottom-panel, .theme-green .full-toc { background: rgba(232,240,227,0.45); border-color: #d4e8c8; backdrop-filter: blur(16px); }
-.theme-green .shelf-card { background: #f0f7eb; border-color: #d4e8c8; }
-.theme-green .weight-btn { background: #f0f7eb; border-color: #c8dba0; color: #3a5a3a; }
-.theme-green .weight-btn:hover { border-color: #5a9e42; color: #2e7a38; }
-.theme-green .weight-btn.active {
-  background: rgba(90, 158, 66, 0.14);
-  color: #2e7a38;
-  border-color: #5a9e42;
-  box-shadow: 0 1px 4px rgba(90, 158, 66, 0.15);
-}
-.theme-green .theme-grid .theme-btn:first-child { background: #f0f7eb; color: #3a5a3a; border-color: #c8dba0; }
-.theme-green .theme-grid .theme-btn:first-child.active { border-color: #3a5a3a; }
-.theme-green .theme-grid .theme-btn:nth-child(2) { background: #3a4a3a; color: #e0f0e0; }
-.theme-green .theme-grid .theme-btn:nth-child(2).active { border-color: #5a9e42; }
-.theme-green .theme-grid .theme-btn:nth-child(3) { background: #d8e8d0; color: #2d4a2d; }
-.theme-green .theme-grid .theme-btn:nth-child(3).active { border-color: #5a9e42; }
-.theme-green .size-control button {
-  background: linear-gradient(180deg, #f0f7eb 0%, #e8f0e3 100%);
-  border-color: #c8dba0; color: #5a7a4a;
-  box-shadow: 0 1px 2px rgba(90,158,66,0.1);
-}
-.theme-green .size-control button:hover {
-  background: linear-gradient(180deg, #e8f5e0 0%, #d8e8d0 100%);
-  border-color: #5a9e42; color: #3a7a2a;
-  box-shadow: 0 2px 8px rgba(90,158,66,0.2);
-}
-.theme-green .font-family-grid { background: transparent; }
-.theme-green .font-btn { color: #8aaa80; background: #e8f0e3; border-color: #c8dba0; }
-.theme-green .font-btn:hover { color: #5a9e42; border-color: #5a9e42; background: #e8f0e3; }
-.theme-green .font-btn.active {
-  background: #e8f0e3; color: #2d4a2d; border-color: #5a9e42;
-  box-shadow: 0 1px 4px rgba(90,158,66,0.15);
-}
-.theme-green .dot { background: #c8dba0; }
-.theme-green .dot.active {
-  background: linear-gradient(135deg, #5a9e42 0%, #73d13d 100%);
-  box-shadow: 0 2px 6px rgba(90,158,66,0.35);
-}
-.theme-green .mode-switch { background: #d8e8d0; }
-.theme-green .mode-btn { color: #8aaa80; }
-.theme-green .mode-btn:hover:not(.active) { background: rgba(255,255,255,0.5); color: #6a8a5a; }
-.theme-green .mode-btn.active {
-  background: #f0f7eb; color: #5a9e42;
-  box-shadow: 0 2px 8px rgba(90,158,66,0.15);
-}
-.theme-green .nav-circle {
-  background: rgba(232,240,227,0.82);
-  border-color: rgba(90,158,66,0.18);
-  color: #5a7a4a;
-  box-shadow: 0 8px 22px rgba(58,90,58,0.15),
-              0 2px 6px rgba(58,90,58,0.08),
-              0 0 0 1px rgba(255,255,255,0.4) inset;
-}
-.theme-green .nav-circle:hover:not(:disabled) {
-  border-color: rgba(90,158,66,0.5);
-  color: #3a7a2a;
-  background: rgba(220,240,210,0.95);
-  box-shadow: 0 14px 34px rgba(90,158,66,0.28),
-              0 0 0 1px rgba(90,158,66,0.15) inset;
-}
-.theme-green .nav-circle:active:not(:disabled) { background: rgba(90,158,66,0.18); }
-.theme-green .info-chapter-btn {
-  background: rgba(90,158,66,0.1);
-  border-color: rgba(200,219,160,0.6);
-  color: #5a7a4a;
-}
-.theme-green .info-chapter-btn:hover:not(:disabled) {
-  background: rgba(90,158,66,0.2);
-  border-color: #5a9e42;
-  color: #3a7a2a;
-}
-.theme-green .danger-btn {
-  background: rgba(255,77,79,0.08); border-color: rgba(255,77,79,0.25);
-  color: #c04040;
-}
-.theme-green .danger-btn:hover {
-  background: #ff4d4f; color: #fff; border-color: #ff4d4f;
-  box-shadow: 0 4px 12px rgba(255,77,79,0.3);
-}
-.theme-green .resize-bar:hover { background: rgba(46,74,46,0.1); }
-.theme-green .nav-btn { background: #fff; color: #3a5a3a; border-color: #c8e0c0; box-shadow: 0 2px 8px rgba(0,0,0,0.05); font-weight: 600; font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif; }
-.theme-green .nav-btn:hover:not(:disabled) { background: #f4f9f0; color: #1e3a1e; border-color: #a8c8a0; }
-.theme-green .chapter-indicator { background: rgba(232,240,227,0.9); color: #3a5a3a; border-color: rgba(74,122,74,0.2); font-weight: 600; }
-.theme-green .chapter-input { border-color: #c8e0c0; color: #1e3a1e; box-shadow: 0 2px 6px rgba(58,90,58,0.15); }
-.theme-green .fullscreen-btn-float { background: #fff; color: #3a5a3a; border-color: #c8e0c0; }
-.theme-green .fullscreen-btn-float:hover { background: #f4f9f0; color: #1e3a1e; }
-
-.theme-dark .reader-main { background: #1a1a1a; color: #d0d0d0; border-color: #333; }
-.theme-green .reader-main { background: #e8f0e3; color: #3a3a3a; border-color: #d4e8c8; }
-.theme-green .zoom-btn { background: rgba(46,74,46,0.08); color: #3a5a3a; }
-.theme-green .zoom-btn:hover { background: rgba(90,158,66,0.12); color: #5a9e42; }
-.theme-green .zoom-slider { background: transparent; accent-color: #5a9e42; }
-.theme-green .zoom-slider::-webkit-slider-runnable-track { background: rgba(46,74,46,0.15); }
-.theme-green .zoom-slider::-webkit-slider-thumb { background: #5a9e42; border-color: #e8f0e3; }
-.theme-green .zoom-slider::-moz-range-track { background: rgba(46,74,46,0.15); }
-.theme-green .zoom-label { color: #3a5a3a; }
-
-.theme-parchment { background: #f5e6c8; color: #3d2a00; }
-.theme-parchment .reader-toolbar { background: rgba(245,230,200,0.9); border-color: #d4c5a9; }
-.theme-parchment .reader-sidebar { background: #f5e6c8; border-color: #d4c5a9; }
-.theme-parchment .sidebar-header { border-color: #d4c5a9; }
-.theme-parchment .toc-item { color: #3d2a00; }
-.theme-parchment .toc-item:hover { background: rgba(139,105,20,0.08); }
-.theme-parchment .toc-item.active { background: rgba(139,105,20,0.12); border-left-color: #8b6914; color: #2a1a00; }
-.theme-parchment .toc-icon { color: #8a7a5a; }
-.theme-parchment .collapse-btn { color: #8a7a5a; }
-.theme-parchment .collapse-btn:hover { background: rgba(139,105,20,0.12); color: #8b6914; }
-.theme-parchment .hl-toolbar { background: #f5e6c8; border-color: #d4c5a9; }
-.theme-parchment .hl-toolbar::after { border-top-color: #f5e6c8; }
-.theme-parchment .hl-btn { background: #f0e6d0; border-color: #c9b894; color: #3d2a00; }
-.theme-parchment .hl-btn:hover { background: #e0d0b0; }
-.theme-parchment .hl-btn-save { background: #8b6914; color: #fff; border-color: #8b6914; }
-.theme-parchment .hl-btn-save:hover { background: #a88520; }
-.theme-parchment .hl-note-input { background: #f0e6d0; border-color: #c9b894; color: #3d2a00; }
-.theme-parchment .hl-note-input:focus { border-color: #8b6914; }
-.theme-parchment .annotation-item { background: #f0e6d0; border-color: #d4c5a9; }
-.theme-parchment .annotation-text { color: #3d2a00; }
-.theme-parchment .annotation-note { color: #7a6a4a; background: rgba(61,42,0,0.06); }
-.theme-parchment .annotation-chapter { color: #8a7a5a; }
-.theme-parchment .bookmark-item { background: #f0e6d0; border-color: #d4c5a9; }
-.theme-parchment .bookmark-item:hover { background: rgba(139,105,20,0.08); border-color: rgba(139,105,20,0.2); }
-.theme-parchment .bookmark-title { color: #3d2a00; }
-.theme-parchment .bm-add-btn { border-color: #c9b894; color: #7a6a4a; }
-.theme-parchment .bm-add-btn:hover { border-color: #8b6914; color: #8b6914; background: rgba(139,105,20,0.06); }
-.theme-parchment .bottom-bar {
-  background: rgba(245, 230, 200, 0.82);
-  border-color: rgba(139, 105, 20, 0.22);
-  backdrop-filter: blur(22px) saturate(1.35);
-  -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  box-shadow: 0 10px 28px rgba(92, 64, 35, 0.12), 0 1px 0 rgba(255,248,230,0.55) inset;
-}
-.theme-parchment .bot-label { color: #3d2a00; }
-.theme-parchment .bot-btn:hover {
-  background: rgba(139, 105, 20, 0.1);
-  border-color: rgba(139, 105, 20, 0.28);
-}
-.theme-parchment .bot-btn:hover .bot-label { color: #2a1a00; }
-.theme-parchment .bot-btn.active {
-  background: rgba(250, 240, 215, 0.95);
-  border-color: rgba(139, 105, 20, 0.4);
-  box-shadow: 0 1px 0 rgba(255,248,230,0.65) inset, 0 2px 8px rgba(139, 105, 20, 0.12);
-}
-.theme-parchment .bot-btn.active .bot-label { color: #8b6914; }
-.theme-parchment .bot-btn.active::after { background: #8b6914; }
-.theme-parchment .bot-divider {
-  background: linear-gradient(180deg, transparent, rgba(139, 105, 20, 0.35), transparent);
-}
-.theme-parchment .bottom-panel, .theme-parchment .full-toc { background: rgba(245,230,200,0.45); border-color: #d4c5a9; backdrop-filter: blur(16px); }
-.theme-parchment .bottom-panel-hd { border-color: #d4c5a9; }
-.theme-parchment .shelf-card { background: #f0e6d0; border-color: #d4c5a9; }
-.theme-parchment .shelf-name { color: #3d2a00; }
-.theme-parchment .weight-btn { background: #f0e6d0; border-color: #c9b894; color: #3d2a00; }
-.theme-parchment .weight-btn:hover { border-color: #8b6914; color: #2a1a00; }
-.theme-parchment .weight-btn.active {
-  background: rgba(139, 105, 20, 0.12);
-  color: #8b6914;
-  border-color: #8b6914;
-  box-shadow: 0 1px 4px rgba(139, 105, 20, 0.12);
-}
-.theme-parchment .theme-grid .theme-btn:nth-child(1) { background: #f0e6d0; color: #3d2a00; border-color: #c9b894; }
-.theme-parchment .theme-grid .theme-btn:nth-child(1).active { border-color: #3d2a00; }
-.theme-parchment .theme-grid .theme-btn:nth-child(2) { background: #3d3d3d; color: #e8dcc8; }
-.theme-parchment .theme-grid .theme-btn:nth-child(2).active { border-color: #8b6914; }
-.theme-parchment .theme-grid .theme-btn:nth-child(3) { background: #d4c8a0; color: #3a4a2a; }
-.theme-parchment .theme-grid .theme-btn:nth-child(3).active { border-color: #5a9e42; }
-.theme-parchment .theme-grid .theme-btn:nth-child(4) { background: #dcc8a8; color: #2a1a00; }
-.theme-parchment .theme-grid .theme-btn:nth-child(4).active { border-color: #8b6914; }
-.theme-parchment .size-control button { background: #f0e6d0; border-color: #c9b894; color: #3d2a00; }
-.theme-parchment .dot { background: #c9b894; }
-.theme-parchment .dot.active { background: #8b6914; }
-.theme-parchment .mode-switch { background: #e0d0b0; }
-.theme-parchment .mode-btn { color: #7a6a4a; }
-.theme-parchment .mode-btn.active { background: #f0e6d0; color: #8b6914; box-shadow: 0 1px 4px rgba(139,105,20,0.1); }
-.theme-parchment .font-btn { background: #ede0c8; color: #8a7a5a; border-color: #d4c5a9; }
-.theme-parchment .font-btn:hover { border-color: #8b6914; color: #3d2a00; }
-.theme-parchment .font-btn.active { background: #ede0c8; color: #3d2a00; border-color: #8b6914; }
-.theme-parchment .nav-circle {
-  background: rgba(237,224,200,0.82);
-  border-color: rgba(139,105,20,0.18);
-  color: #7a6a4a;
-  box-shadow: 0 8px 22px rgba(139,105,20,0.12),
-              0 2px 6px rgba(139,105,20,0.08),
-              0 0 0 1px rgba(255,255,255,0.4) inset;
-}
-.theme-parchment .nav-circle:hover:not(:disabled) {
-  border-color: rgba(139,105,20,0.5);
-  color: #3d2a00;
-  background: rgba(235,218,185,0.95);
-  box-shadow: 0 14px 34px rgba(139,105,20,0.28),
-              0 0 0 1px rgba(139,105,20,0.15) inset;
-}
-.theme-parchment .nav-circle:active:not(:disabled) { background: rgba(139,105,20,0.15); }
-.theme-parchment .info-chapter-btn {
-  background: rgba(139,105,20,0.08);
-  border-color: rgba(212,197,169,0.6);
-  color: #7a6a4a;
-}
-.theme-parchment .info-chapter-btn:hover:not(:disabled) {
-  background: rgba(139,105,20,0.15);
-  border-color: #8b6914;
-  color: #3d2a00;
-}
-.theme-parchment .close-btn { background: #d4c5a9; color: #3d2a00; }
-.theme-parchment .danger-btn { border-color: #c04040; color: #c04040; }
-.theme-parchment .danger-btn:hover { background: #c04040; color: #fff; }
-.theme-parchment .nav-btn { background: rgba(255,255,255,0.3); color: #3d2a00; border-color: #c9b894; font-family: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", serif; }
-.theme-parchment .reader-main { background: #f5e6c8; color: #3d2a00; border-color: #d4c5a9; }
-.theme-parchment .pdf-zoom-controls { background: #fff; border-color: #ddd; }
-.theme-parchment .zoom-btn { background: rgba(0,0,0,0.06); color: #555; }
-.theme-parchment .zoom-btn:hover { background: rgba(24,144,255,0.15); color: #1890ff; }
-.theme-parchment .zoom-slider { background: transparent; accent-color: #1890ff; }
-.theme-parchment .zoom-slider::-webkit-slider-runnable-track { background: rgba(0,0,0,0.12); }
-.theme-parchment .zoom-slider::-webkit-slider-thumb { background: #1890ff; border-color: #fff; }
-.theme-parchment .zoom-slider::-moz-range-track { background: rgba(0,0,0,0.12); }
-.theme-parchment .zoom-label { color: #555; }
-.theme-parchment .annotation-zoom-divider { background: rgba(0,0,0,0.1); }
-.theme-parchment .annotation-divider { background: rgba(0,0,0,0.1); }
-.theme-parchment .reader-content p.read-aloud-active,
-.theme-parchment .reader-page-mode .page-paragraph.read-aloud-active {
-  background: rgba(139,105,20,0.12);
-  border-left-color: #8b6914;
-  box-shadow: inset 0 0 0 1px rgba(139,105,20,0.06);
-}
-.theme-green .turn-hint { color: rgba(58, 90, 58, 0.2); }
-.theme-green .reader-content p.read-aloud-active,
-.theme-green .reader-page-mode .page-paragraph.read-aloud-active {
-  background: rgba(90,158,66,0.12);
-  border-left-color: #5a9e42;
-  box-shadow: inset 0 0 0 1px rgba(90,158,66,0.06);
-}
-.theme-green .chapter-end-nav {
-  border-top-color: rgba(90,158,66,0.15);
-}
-.theme-green .chapter-end-btn {
-  background: linear-gradient(180deg, rgba(232,240,227,0.9) 0%, rgba(200,219,160,0.6) 100%);
-  border-color: rgba(200,219,160,0.8);
-  color: #5a7a4a;
-  box-shadow: 0 3px 0 rgba(90,122,90,0.2), 0 2px 6px rgba(90,122,90,0.1);
-}
-.theme-green .chapter-end-btn:hover:not(:disabled) {
-  border-color: #5a9e42;
-  color: #3a7a2a;
-  background: linear-gradient(180deg, rgba(232,240,227,1) 0%, rgba(90,158,66,0.12) 100%);
-  box-shadow: 0 3px 0 rgba(90,158,66,0.4), 0 4px 12px rgba(90,158,66,0.2);
-}
-.theme-green .chapter-end-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 rgba(90,122,90,0.2), 0 1px 3px rgba(90,122,90,0.1);
-}
-.theme-green .chapter-end-divider {
-  background: rgba(90,158,66,0.2);
-}
-.theme-dark .chapter-indicator { background: rgba(14,26,50,0.85); color: #c8daf8; border-color: rgba(60,100,200,0.2); }
-.theme-dark .chapter-indicator:hover { background: rgba(20,32,60,0.9); border-color: rgba(80,120,220,0.3); color: #93c5fd; }
-.theme-dark .page-indicator-bar .indicator-left { color: #8ea4c4; }
-.theme-dark .page-indicator-bar .indicator-left span { color: inherit; }
-.theme-dark .chapter-input { background: rgba(14,26,50,0.82); border-color: rgba(60,100,200,0.25); color: #c8daf8; box-shadow: 0 2px 6px rgba(24,144,255,0.1); }
-.theme-parchment .chapter-indicator { background: rgba(245,230,200,0.9); color: #3d2a00; border-color: rgba(139,105,20,0.2); }
-.theme-parchment .chapter-indicator:hover { background: rgba(235,215,180,0.95); border-color: rgba(139,105,20,0.4); color: #2a1a00; }
-.theme-green .chapter-indicator { background: rgba(232,240,227,0.9); color: #3a5a3a; border-color: rgba(74,122,74,0.2); }
-.theme-green .chapter-indicator:hover { background: rgba(220,235,210,0.95); border-color: rgba(90,158,66,0.4); color: #1e3a1e; }
-.theme-parchment .chapter-end-nav {
-  border-top-color: rgba(180,160,120,0.2);
-}
-.theme-parchment .chapter-end-btn {
-  background: linear-gradient(180deg, rgba(250,240,220,0.9) 0%, rgba(240,226,200,0.6) 100%);
-  border-color: rgba(212,197,169,0.8);
-  color: #7a6a4a;
-  box-shadow: 0 3px 0 rgba(120,100,70,0.2), 0 2px 6px rgba(120,100,70,0.1);
-}
-.theme-parchment .chapter-end-btn:hover:not(:disabled) {
-  border-color: #8b6914;
-  color: #3d2a00;
-  background: linear-gradient(180deg, rgba(250,240,220,1) 0%, rgba(139,105,20,0.1) 100%);
-  box-shadow: 0 3px 0 rgba(139,105,20,0.4), 0 4px 12px rgba(139,105,20,0.2);
-}
-.theme-parchment .chapter-end-btn:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 rgba(120,100,70,0.2), 0 1px 3px rgba(120,100,70,0.1);
-}
-.theme-parchment .chapter-end-divider {
-  background: rgba(139,105,20,0.2);
-}
-/* PDF 文本选中浮动工具栏 */
-</style>
+<style scoped src="./reader.css"></style>

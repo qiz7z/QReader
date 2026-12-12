@@ -90,7 +90,7 @@ async function importFiles(files: File[]) {
       await nextTick()
 
       // 解析文件
-      const parsedBook = await FormatParserService.parse(file)
+      const parsedBook = await FormatParserService.parse(file, arrayBuffer)
       libraryStore.updateImportProgress(importId, 65)
       await nextTick()
 

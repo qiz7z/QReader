@@ -103,7 +103,7 @@ try {
       const vp = document.querySelector('.page-viewport')
       const style = getComputedStyle(vp)
       const bounds = vp.getBoundingClientRect()
-      const columns = [...vp.querySelectorAll('.page-col-left, .page-col-right')]
+      const columns = [...vp.querySelectorAll('.page-col-left, .page-col-right')].filter(el => getComputedStyle(el).display !== 'none')
       const controls = [...document.querySelectorAll('.nav-circle, .guest-chip')].map(el => el.getBoundingClientRect())
       return {
         page: document.querySelector('.page-indicator-text').textContent.trim(),
@@ -157,16 +157,16 @@ try {
   assert.ok((await pageState()).text.includes(resizeAnchor), 'Resize should keep the current passage visible')
   const resizedCount = Number((await indicator.textContent()).split('/')[1])
   const lineHeightGroup = page.locator('.setting-group').filter({ hasText: '行间距' })
-  await lineHeightGroup.getByRole('button', { name: '+', exact: true }).click()
-  await lineHeightGroup.getByRole('button', { name: '+', exact: true }).click()
+  await lineHeightGroup.getByRole('button', { name: '增大行距', exact: true }).click()
+  await lineHeightGroup.getByRole('button', { name: '增大行距', exact: true }).click()
   await page.waitForFunction(count => Number(document.querySelector('.page-indicator-text')?.textContent.split('/')[1]) > count, resizedCount)
   assert.ok(!(await pageState()).clipped, 'Line-height changes must repaginate')
   await page.getByRole('button', { name: '等宽', exact: true }).click()
   await page.waitForTimeout(200)
   assert.ok(!(await pageState()).clipped, 'Font changes must repaginate')
   const weightGroup = page.locator('.setting-group').filter({ hasText: '字体粗细' })
-  await weightGroup.getByRole('button', { name: '+', exact: true }).click()
-  await weightGroup.getByRole('button', { name: '+', exact: true }).click()
+  await weightGroup.getByRole('button', { name: '增大字重', exact: true }).click()
+  await weightGroup.getByRole('button', { name: '增大字重', exact: true }).click()
   while (Number((await indicator.textContent()).split('/')[0]) > 1) {
     await page.getByRole('button', { name: '上一页', exact: true }).click()
   }
@@ -230,7 +230,7 @@ try {
 
   const pdf = await PDFDocument.create()
   const font = await pdf.embedFont(StandardFonts.Helvetica)
-  for (let i = 0; i < 12; i++) pdf.addPage([600, 800]).drawText(`PDF progress fixture, page ${i + 1}`, { x: 50, y: 700, font, size: 20 })
+  for (let i = 0; i < 120; i++) pdf.addPage(i % 3 === 0 ? [600, 900] : [600, 800]).drawText(`PDF progress fixture, page ${i + 1}`, { x: 50, y: 700, font, size: 20 })
   const pdfId = await importBook('pdf-fixture.pdf', 'application/pdf', Buffer.from(await pdf.save()))
   await page.locator('.pdf-pages-wrapper').waitFor()
   await page.evaluate(async () => {
@@ -263,6 +263,46 @@ try {
     return el.scrollTop / (el.scrollHeight - el.clientHeight) > 0.5
   })
   console.log('PASS: PDF scroll location survives reload')
+  assert.ok(await page.locator('.pdf-page-wrapper').count() < 12, 'Long PDFs mount only a small window of pages')
+  const released = await page.evaluate(async () => {
+    const before = [...document.querySelectorAll('.pdf-page')]
+    const wrapper = document.querySelector('.pdf-pages-wrapper')
+    wrapper.scrollTop = 0
+    await new Promise(resolve => setTimeout(resolve, 500))
+    return before.filter(canvas => !canvas.isConnected).every(canvas => canvas.width === 0 && canvas.height === 0)
+  })
+  assert.equal(released, true, 'Unmounting PDF pages releases their bitmap storage')
+  await page.waitForFunction(() => document.querySelector('.pdf-page-wrapper[data-page="1"] canvas')?.width > 0)
+  console.log('PASS: long PDFs bound mounted canvases, release distant pages and render them again on return')
+  await page.getByRole('button', { name: '标注模式', exact: true }).click()
+  const overlay = page.locator('.pdf-page-wrapper[data-page="1"] .annotation-overlay')
+  await overlay.dispatchEvent('pointerdown', { pointerId: 1, isPrimary: true, button: 0, clientX: 560, clientY: 160 })
+  await overlay.dispatchEvent('pointermove', { pointerId: 1, clientX: 580, clientY: 170 })
+  await overlay.dispatchEvent('pointermove', { pointerId: 1, clientX: 600, clientY: 180 })
+  await overlay.dispatchEvent('pointerup', { pointerId: 1, clientX: 600, clientY: 180 })
+  const drawn = await page.evaluate(async () => {
+    const { flushAnnotationWrites } = await import('/src/utils/annotationStorage.ts')
+    const { StorageService } = await import('/src/services/StorageService.ts')
+    const { getPdfFileId } = await import('/src/utils/pdfFileId.ts')
+    await flushAnnotationWrites()
+    const book = (await StorageService.getBookIndex()).find(book => book.format === 'pdf')
+    const file = await StorageService.getBook(book.id)
+    return StorageService.getAnnotationFile(getPdfFileId(file.rawFile))
+  })
+  assert.equal(drawn.annotations.length, 1)
+  const ink = () => {
+    const canvas = document.querySelector('.pdf-page-wrapper[data-page="1"] .annotation-overlay')
+    if (!canvas || !canvas.width || !canvas.height) return false
+    const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    return data.some((value, index) => index % 4 === 3 && value > 0)
+  }
+  assert.equal(await page.evaluate(ink), true)
+  await page.locator('.pdf-pages-wrapper').evaluate(el => { el.scrollTop = el.scrollHeight * 0.8 })
+  await page.waitForFunction(() => !document.querySelector('.pdf-page-wrapper[data-page="1"]'))
+  await page.locator('.pdf-pages-wrapper').evaluate(el => { el.scrollTop = 0 })
+  await page.waitForFunction(ink)
+  if (process.env.QREADER_REVIEW_SCREENSHOT_DIR) await page.screenshot({ path: resolve(process.env.QREADER_REVIEW_SCREENSHOT_DIR, 'pdf-virtual-pages.png') })
+  console.log('PASS: drawn PDF annotations survive page disposal and appear again when returning')
   assert.deepEqual(errors, [], 'PDF rendering must complete without concurrent-canvas warnings')
 
   const other = await context.newPage()
@@ -290,9 +330,26 @@ try {
   assert.notEqual(guestA.key, guestB.key)
   assert.equal(await other.evaluate(key => localStorage.getItem(key), guestB.key), '2')
   await page.reload()
-  await page.locator('.guest-chip').waitFor()
-  assert.ok((await page.locator('.guest-chip').textContent()).includes('浏览器测试游客'))
   await page.goto(base + '/library')
+  await page.locator('.workspace-profile').waitFor()
+  assert.ok((await page.locator('.workspace-profile').textContent()).includes('浏览器测试游客'))
+  await page.evaluate(async () => {
+    const { StorageService } = await import('/src/services/StorageService.ts')
+    for (let i = 0; i < 45; i++) await StorageService.saveBook({ id: `library-page-${i}`, title: `分页测试 ${String(i).padStart(2, '0')}`, author: '', format: 'txt', fileSize: 0, rawFile: new ArrayBuffer(0), cover: null, createdAt: i, updatedAt: 1000 + i })
+  })
+  await page.reload()
+  await page.getByRole('navigation', { name: '书库分页' }).waitFor()
+  assert.equal(await page.locator('.book-card:not(.import-card):not(.importing-card)').count(), 20)
+  await page.getByRole('navigation', { name: '书库分页' }).getByRole('button', { name: '下一页' }).click()
+  await page.getByText('第 2 /', { exact: false }).waitFor()
+  await page.getByRole('navigation', { name: '书库分页' }).getByRole('button', { name: '下一页' }).waitFor({ state: 'visible' })
+  await page.waitForFunction(() => !document.querySelector('.library-pagination button:last-child')?.disabled)
+  if (process.env.QREADER_REVIEW_SCREENSHOT_DIR) await page.screenshot({ path: resolve(process.env.QREADER_REVIEW_SCREENSHOT_DIR, 'library-pagination.png'), fullPage: true })
+  await page.getByRole('button', { name: '展开搜索', exact: true }).click()
+  await page.getByPlaceholder('搜索书名或作者...').fill('分页测试 00')
+  await page.getByText('分页测试 00', { exact: true }).waitFor()
+  assert.equal(await page.locator('.book-card:not(.import-card):not(.importing-card)').count(), 1, 'Search covers books beyond the current page')
+  console.log('PASS: library pages bound mounted cards and search the complete metadata index')
   assert.equal(await page.getByText('guest-b-book', { exact: true }).count(), 0)
   const remainingA = await page.evaluate(async () => {
     const { StorageService } = await import('/src/services/StorageService.ts')

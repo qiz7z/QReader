@@ -11,6 +11,7 @@ export const useReaderStore = defineStore('reader', {
     fontFamily: 2, // 默认楷体
     lineHeight: 3, // index into LINE_HEIGHTS (1‑based, stored as 1‑5)
     readerMode: 'scroll' as 'scroll' | 'page',
+    locale: 'zh' as 'zh' | 'en',
   }),
   actions: {
     setFontSize(v: number) {
@@ -41,6 +42,10 @@ export const useReaderStore = defineStore('reader', {
       this.readerMode = v
       try { localStorage.setItem(profileStorageKey('reader-readerMode'), v) } catch {}
     },
+    setLocale(v: 'zh' | 'en') {
+      this.locale = v
+      try { localStorage.setItem('qreader-language', v) } catch {}
+    },
     initFromStorage() {
       try {
         const fs = localStorage.getItem(profileStorageKey('reader-fontSize'))
@@ -68,6 +73,10 @@ export const useReaderStore = defineStore('reader', {
       try {
         const rm = localStorage.getItem(profileStorageKey('reader-readerMode'))
         if (rm === 'scroll' || rm === 'page') this.readerMode = rm
+      } catch {}
+      try {
+        const locale = localStorage.getItem('qreader-language')
+        if (locale === 'zh' || locale === 'en') this.locale = locale
       } catch {}
     }
   }

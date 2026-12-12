@@ -2,6 +2,7 @@ import { db, setActiveDatabase } from './db'
 import { opfs } from './opfs'
 import { backupBlob, emptyBackup, parseBackup } from './backup'
 import { migrateIndexedDBToOPFS } from './storageMigration'
+import { createBackupArchive, openBackupArchive, isBackupArchive, type ArchiveEntry, type ArchiveFrame, type ReportBackup } from './backupArchive'
 import type { AnnotationData } from '@/utils/annotationStorage'
 import { getPdfFileId } from '@/utils/pdfFileId'
 import type {
@@ -20,6 +21,55 @@ export class StorageService {
   private static initializing: Promise<boolean> | null = null
   private static progressWrites = new Map<string, Promise<void>>()
   private static profileId = 'default'
+
+  /** Metadata index excludes raw files and covers; binary data is loaded per page. */
+  static async getBookIndex(strict = false): Promise<BookRecord[]> {
+    await this.initialize()
+    const records: BookRecord[] = []
+    const append = (book: BookRecord | null | undefined) => {
+      if (!book) return
+      const { rawFile: _raw, cover: _cover, ...metadata } = book
+      records.push({ ...metadata, cover: null } as BookRecord)
+    }
+    if (this.useOPFS) {
+      const files = (await opfs.listDirectory(['books'])).filter(file => file.endsWith('.json') && !file.endsWith('_parsed.json'))
+      // A small pool avoids serial disk latency without an unbounded fan-out.
+      let cursor = 0
+      await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+        while (cursor < files.length) {
+          const file = files[cursor++]
+          try {
+            const book = await opfs.readJSON<BookRecord>(['books'], file)
+            if (!book && strict) throw new Error(`书籍元数据损坏，无法完整备份: ${file}`)
+            append(book)
+          } catch (error) {
+            if (strict) throw error
+            console.warn(`[StorageService] 跳过无法读取的书籍: ${file}`, error)
+          }
+        }
+      }))
+    } else {
+      // Process one cursor record at a time instead of retaining all raw files.
+      await db.books.each(book => { append(book) })
+    }
+    return records.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+  }
+
+  static async getBookCover(id: string): Promise<ArrayBuffer | null> {
+    await this.initialize()
+    if (this.useOPFS) return opfs.readBinary(['books'], `${id}_cover`)
+    return (await db.books.get(id))?.cover ?? null
+  }
+
+  static async getBooksPage(offset: number, limit: number, query = '', index?: BookRecord[]): Promise<{ books: BookRecord[]; total: number }> {
+    const term = query.trim().toLowerCase()
+    const all = index ?? await this.getBookIndex()
+    const matches = term ? all.filter(book => book.title.toLowerCase().includes(term) || (book.author || '').toLowerCase().includes(term)) : all
+    const page = matches.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, Math.min(100, limit)))
+    const books: BookRecord[] = []
+    for (const metadata of page) books.push({ ...metadata, cover: await this.getBookCover(metadata.id) })
+    return { books, total: matches.length }
+  }
 
   static async setProfile(profileId: string): Promise<void> {
     if (!profileId || profileId === this.profileId) return
@@ -47,6 +97,121 @@ export class StorageService {
 
   static isOPFS(): boolean {
     return this.useOPFS
+  }
+
+  static async exportBackup(report?: ReportBackup): Promise<Blob> {
+    await this.initialize()
+    return createBackupArchive(this.backupEntries(), report)
+  }
+
+  private static async *backupEntries(): AsyncGenerator<ArchiveEntry> {
+    const index = await this.getBookIndex(true)
+    for (const metadata of index) {
+      const id = metadata.id
+      const full = this.useOPFS ? null : await db.books.get(id)
+      const raw = this.useOPFS ? await opfs.readBlob(['books'], `${id}_raw`) : full?.rawFile instanceof ArrayBuffer ? new Blob([full.rawFile]) : null
+      const cover = this.useOPFS ? await opfs.readBlob(['books'], `${id}_cover`) : full?.cover ? new Blob([full.cover]) : null
+      const parsed = await this.getParsedBook(id)
+      if (!raw || !parsed) throw new Error(`书籍内容缺失，无法完整备份: ${id}`)
+      yield { collection: 'books', id, value: { ...metadata, rawFile: undefined, cover: undefined } }
+      yield { collection: 'raw', id, value: raw }
+      if (cover) yield { collection: 'covers', id, value: cover }
+      yield { collection: 'parsedBooks', id, value: { ...parsed, cover: null } }
+      yield { collection: 'bookmarks', id, value: await this.getBookmarks(id) }
+      yield { collection: 'notes', id, value: await this.getNotes(id) }
+      const progress = await this.getProgress(id)
+      if (progress) yield { collection: 'progress', id, value: progress }
+    }
+    if (this.useOPFS) {
+      for (const file of await opfs.listDirectory(['pdf-annotations'])) {
+        if (!file.endsWith('.json')) continue
+        const value = await opfs.readJSON<AnnotationData | PdfAnnotation[]>(['pdf-annotations'], file)
+        if (!value) throw new Error(`PDF 标注损坏: ${file}`)
+        yield { collection: Array.isArray(value) ? 'pdfAnnotations' : 'pdfAnnotationFiles', id: file.slice(0, -5), value }
+      }
+    } else {
+      for (const id of await db.pdfAnnotations.orderBy('bookId').uniqueKeys()) {
+        const records = await db.pdfAnnotations.where('bookId').equals(id).toArray()
+        if (records.length) yield { collection: 'pdfAnnotations', id: String(id), value: records }
+      }
+      for (const id of await db.pdfAnnotationFiles.toCollection().primaryKeys()) yield { collection: 'pdfAnnotationFiles', id: String(id), value: await db.pdfAnnotationFiles.get(id) }
+    }
+    const settings = await this.getSettings()
+    if (settings) yield { collection: 'settings', id: 'reader', value: settings }
+  }
+
+  /** New archives validate every record before the first write; old JSON remains supported. */
+  static async importBackup(file: Blob, report?: ReportBackup): Promise<void> {
+    await this.initialize()
+    if (!await isBackupArchive(file)) {
+      report?.({ phase: 'checking', done: 0, total: file.size })
+      await this.importAllData(await file.text())
+      report?.({ phase: 'importing', done: file.size, total: file.size })
+      return
+    }
+    const frames = await openBackupArchive(file, report)
+    const records = new Map(frames.map(frame => [`${frame.collection}:${frame.id}`, frame]))
+    const decode = async (frame: ArchiveFrame) => {
+      const value = JSON.parse(await frame.payload.text())
+      if (['bookmarks', 'notes', 'pdfAnnotations'].includes(frame.collection)) {
+        if (!Array.isArray(value) || value.some(record => !record || record.bookId !== frame.id)) throw new Error('备份关联记录标识不匹配')
+      }
+      const backup = emptyBackup()
+      if (frame.collection === 'settings') backup.settings = value
+      else if (frame.collection === 'books') backup.books[frame.id] = { ...value, rawFile: { encoding: 'base64', data: '' }, cover: null }
+      else (backup as any)[frame.collection][frame.id] = value
+      const normalized = parseBackup(JSON.stringify(backup))
+      if (frame.collection === 'settings') return normalized.settings
+      const record = (normalized as any)[frame.collection][frame.id]
+      return record ?? (['bookmarks', 'notes', 'pdfAnnotations'].includes(frame.collection) && !value.length ? [] : undefined)
+    }
+    for (const frame of frames) {
+      if (frame.type === 'json') {
+        const value = await decode(frame)
+        if (!value) throw new Error('备份记录缺失')
+        if (['books', 'parsedBooks'].includes(frame.collection) && value.id !== frame.id) throw new Error('备份书籍标识不匹配')
+      }
+      if (frame.collection === 'books' && (!records.has(`raw:${frame.id}`) || !records.has(`parsedBooks:${frame.id}`))) throw new Error(`备份中的书籍不完整: ${frame.id}`)
+      if (['raw', 'covers', 'parsedBooks'].includes(frame.collection) && !records.has(`books:${frame.id}`)) throw new Error('备份存在孤立的书籍内容')
+    }
+    let done = 0
+    for (const frame of frames) {
+      const { collection, id } = frame
+      if (collection === 'books') {
+        const book = await decode(frame) as BookRecord
+        const raw = records.get(`raw:${id}`)!.payload
+        const cover = records.get(`covers:${id}`)?.payload
+        const parsed = await decode(records.get(`parsedBooks:${id}`)!) as ParsedBook
+        if (this.useOPFS) {
+          await opfs.writeBinary(['books'], `${id}_raw`, raw)
+          if (cover) await opfs.writeBinary(['books'], `${id}_cover`, cover)
+          else await opfs.deleteFile(['books'], `${id}_cover`)
+          const { rawFile: _raw, cover: _cover, ...metadata } = book
+          await opfs.writeJSON(['books'], `${id}.json`, metadata)
+          await this.saveParsedBook(id, parsed)
+        } else {
+          book.rawFile = await raw.arrayBuffer()
+          book.cover = cover ? await cover.arrayBuffer() : null
+          await db.transaction('rw', db.books, db.parsedBooks, async () => {
+            await db.books.put(book)
+            const { id: _id, ...value } = parsed
+            await db.parsedBooks.put({ ...value, bookId: id })
+          })
+        }
+      } else if (!['raw', 'covers', 'parsedBooks'].includes(collection)) {
+        const value = await decode(frame)
+        if (this.useOPFS) {
+          const directory = collection === 'pdfAnnotations' || collection === 'pdfAnnotationFiles' ? 'pdf-annotations' : collection
+          await opfs.writeJSON(collection === 'settings' ? [] : [directory], collection === 'settings' ? 'settings.json' : `${id}.json`, value)
+        } else {
+          if (collection === 'settings') await this.saveSettings(value)
+          else if (['bookmarks', 'notes', 'pdfAnnotations'].includes(collection)) await (db as any)[collection].bulkPut(value)
+          else await (db as any)[collection].put(value)
+        }
+      }
+      done++
+      report?.({ phase: 'importing', done, total: frames.length })
+    }
   }
 
   static async getAllDataExport(): Promise<Blob> {
@@ -175,8 +340,7 @@ export class StorageService {
   }
 
   static async getBooksBatch(offset: number, limit: number): Promise<BookRecord[]> {
-    const allBooks = await this.getAllBooks()
-    return allBooks.slice(offset, offset + limit)
+    return (await this.getBooksPage(offset, limit)).books
   }
 
   static async deleteBook(id: string): Promise<void> {
@@ -378,11 +542,16 @@ export class StorageService {
     }
   }
 
-  static async getAnnotationFile(fileId: string): Promise<AnnotationData | undefined> {
+  static async getAnnotationFile(fileId: string, expectedProfileId?: string): Promise<AnnotationData | undefined> {
+    if (expectedProfileId && this.profileId !== expectedProfileId) throw new Error('阅读空间已切换')
     await this.initialize()
+    if (expectedProfileId && this.profileId !== expectedProfileId) throw new Error('阅读空间已切换')
     if (!this.useOPFS) return await db.pdfAnnotationFiles.get(fileId)
     const value = await opfs.readJSON<AnnotationData | Array<Record<string, any>>>(['pdf-annotations'], `${fileId}.json`)
-    if (!value) return undefined
+    if (!value) {
+      if (await opfs.fileExists(['pdf-annotations'], `${fileId}.json`)) throw new Error('PDF 标注文件损坏，已保留原文件，请从备份恢复。')
+      return undefined
+    }
     if (Array.isArray(value)) {
       return {
         fileId,
@@ -394,11 +563,14 @@ export class StorageService {
         lastModified: 0,
       }
     }
+    if (!Array.isArray(value.annotations)) throw new Error('PDF 标注格式无效，已保留原文件。')
     return value
   }
 
-  static async saveAnnotationFile(data: AnnotationData): Promise<void> {
+  static async saveAnnotationFile(data: AnnotationData, expectedProfileId?: string): Promise<void> {
+    if (expectedProfileId && this.profileId !== expectedProfileId) throw new Error('阅读空间已切换')
     await this.initialize()
+    if (expectedProfileId && this.profileId !== expectedProfileId) throw new Error('阅读空间已切换')
     if (this.useOPFS) await opfs.writeJSON(['pdf-annotations'], `${data.fileId}.json`, data)
     else await db.pdfAnnotationFiles.put(data)
   }

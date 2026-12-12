@@ -7,9 +7,11 @@ import { backupBlob, emptyBackup, parseBackup } from '../src/services/backup.ts'
 import { migrateIndexedDBToOPFS } from '../src/services/storageMigration.ts'
 import { useLibraryStore } from '../src/stores/library.ts'
 import { createPinia, setActivePinia } from 'pinia'
-import { saveAnnotations, loadAnnotationsAsync, flushAnnotationWrites } from '../src/utils/annotationStorage.ts'
+import { saveAnnotations, loadAnnotationsAsync, flushAnnotationWrites, addAnnotation, deleteAnnotations } from '../src/utils/annotationStorage.ts'
 import { getPdfFileId } from '../src/utils/pdfFileId.ts'
 import { MemoryOPFS, raw, book, parsed, drawing } from './helpers.mjs'
+import { createBackupArchive, openBackupArchive } from '../src/services/backupArchive.ts'
+import { opfs } from '../src/services/opfs.ts'
 
 beforeEach(async () => {
   await db.deleteAllData()
@@ -187,16 +189,173 @@ test('PDF drawings persist on IndexedDB fallback and are included in its backup'
   assert.deepEqual(data.pdfAnnotationFiles[file.fileId].annotations, file.annotations)
 })
 
-test('library loading scans metadata once for a multi-batch library', async () => {
+test('drawing state never aliases its cache and batched erasing persists once', async () => {
+  const file = drawing('isolated-strokes')
+  saveAnnotations(file.fileId, file.fileName, file.annotations)
+  await flushAnnotationWrites()
+  file.annotations[0].points[0].x = 900
+  const view = await loadAnnotationsAsync(file.fileId)
+  const added = addAnnotation(file.fileId, file.fileName, { ...view[0], points: [{ x: 20, y: 30 }] })
+  view.push(added)
+  view[0].points[0].x = 500
+  const next = await loadAnnotationsAsync(file.fileId)
+  assert.equal(next.length, 2)
+  assert.equal(next[0].points[0].x, 5)
+  let writes = 0
+  const original = StorageService.saveAnnotationFile
+  StorageService.saveAnnotationFile = async function (data) { writes++; return original.call(this, data) }
+  try {
+    await flushAnnotationWrites()
+    writes = 0
+    deleteAnnotations(file.fileId, next.map(a => a.id))
+    await flushAnnotationWrites()
+    assert.equal(writes, 1)
+    assert.deepEqual((await db.pdfAnnotationFiles.get(file.fileId)).annotations, [])
+  } finally { StorageService.saveAnnotationFile = original }
+})
+
+test('flush waits for newer drawing writes that arrive while an earlier write is pending', async () => {
+  const original = StorageService.saveAnnotationFile
+  let releaseFirst, releaseSecond, enteredFirst, enteredSecond
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const secondGate = new Promise(resolve => { releaseSecond = resolve })
+  const firstEntered = new Promise(resolve => { enteredFirst = resolve })
+  const secondEntered = new Promise(resolve => { enteredSecond = resolve })
+  const stored = []
+  let count = 0
+  StorageService.saveAnnotationFile = async data => {
+    count++
+    if (count === 1) { enteredFirst(); await firstGate }
+    if (count === 2) { enteredSecond(); await secondGate }
+    stored.push(data.annotations)
+  }
+  try {
+    const first = drawing('flush-race')
+    saveAnnotations(first.fileId, first.fileName, first.annotations)
+    await firstEntered
+    let flushed = false
+    const pendingFlush = flushAnnotationWrites().then(() => { flushed = true })
+    saveAnnotations(first.fileId, first.fileName, [...first.annotations, { ...first.annotations[0], id: 'stroke-2' }])
+    releaseFirst()
+    await secondEntered
+    assert.equal(flushed, false, 'The flush must stay pending until the newer queued write completes')
+    releaseSecond()
+    await pendingFlush
+    assert.equal(flushed, true)
+    assert.equal(stored.at(-1).length, 2, 'The final persisted snapshot includes both strokes')
+  } finally {
+    releaseFirst()
+    releaseSecond()
+    StorageService.saveAnnotationFile = original
+    await flushAnnotationWrites()
+  }
+})
+
+test('a failed drawing read stays retriable instead of caching an empty file', async () => {
+  const file = drawing('read-retry-strokes')
+  const original = StorageService.getAnnotationFile
+  let fail = true
+  StorageService.getAnnotationFile = async () => {
+    if (fail) throw new Error('Temporary read failure')
+    return file
+  }
+  try {
+    await assert.rejects(loadAnnotationsAsync(file.fileId), /Temporary read failure/)
+    fail = false
+    assert.deepEqual(await loadAnnotationsAsync(file.fileId), file.annotations)
+  } finally { StorageService.getAnnotationFile = original }
+})
+
+test('library loading retains metadata only and scans the index once', async () => {
   setActivePinia(createPinia())
-  const original = StorageService.getAllBooks
+  const original = StorageService.getBookIndex
   let calls = 0
-  StorageService.getAllBooks = async () => { calls++; return Array.from({ length: 12 }, (_, i) => book(String(i))) }
+  StorageService.getBookIndex = async () => { calls++; return Array.from({ length: 12 }, (_, i) => ({ ...book(String(i)), rawFile: undefined, cover: null })) }
   try {
     const store = useLibraryStore()
     await store.loadBooks()
     assert.equal(calls, 1)
     assert.equal(store.books.length, 12)
     assert.equal(store.loadProgress, 100)
-  } finally { StorageService.getAllBooks = original }
+    assert.equal(store.books[0].rawFile, undefined)
+  } finally { StorageService.getBookIndex = original }
+})
+
+test('library pagination loads only the current page covers and searches the whole index', async () => {
+  const index = Array.from({ length: 75 }, (_, i) => ({ ...book(`page-${i}`), title: `书籍 ${i}`, rawFile: undefined, cover: null }))
+  const original = StorageService.getBookCover
+  const requested = []
+  StorageService.getBookCover = async id => { requested.push(id); return raw() }
+  try {
+    const page = await StorageService.getBooksPage(20, 20, '', index)
+    assert.equal(page.total, 75)
+    assert.equal(page.books.length, 20)
+    assert.equal(page.books[0].id, 'page-20')
+    assert.equal(requested.length, 20)
+    assert.equal(page.books[0].rawFile, undefined)
+    const searched = await StorageService.getBooksPage(0, 20, '书籍 74', index)
+    assert.equal(searched.total, 1)
+    assert.equal(searched.books[0].id, 'page-74')
+  } finally { StorageService.getBookCover = original }
+})
+
+test('binary archives round-trip books and standalone PDF drawings through both storage backends', async () => {
+  await seed()
+  await db.pdfAnnotationFiles.put(drawing())
+  const blob = await StorageService.exportBackup()
+  const frames = await openBackupArchive(blob)
+  assert.ok(frames.some(frame => frame.collection === 'raw'))
+  const target = new MemoryOPFS()
+  const originals = new Map()
+  for (const method of ['readJSON', 'writeJSON', 'readBinary', 'writeBinary', 'listDirectory', 'fileExists', 'deleteFile']) {
+    originals.set(method, opfs[method])
+    opfs[method] = method === 'deleteFile' ? async (path, name) => target.files.delete(target.key(path, name)) : target[method].bind(target)
+  }
+  originals.set('readBlob', opfs.readBlob)
+  opfs.readBlob = async (path, name) => {
+    const value = await target.readBinary(path, name)
+    return value ? new Blob([value]) : null
+  }
+  try {
+    Object.assign(StorageService, { useOPFS: true })
+    await StorageService.importBackup(blob)
+    assert.deepEqual(new Uint8Array(await target.readBinary(['books'], 'book-1_raw')), new Uint8Array(raw()))
+    assert.equal((await target.readJSON(['pdf-annotations'], 'pdf-hash.json')).annotations[0].id, 'stroke-1')
+    const again = await StorageService.exportBackup()
+    Object.assign(StorageService, { useOPFS: false })
+    await db.deleteAllData()
+    await StorageService.importBackup(again)
+    assert.deepEqual(new Uint8Array((await db.books.get('book-1')).rawFile), new Uint8Array(raw()))
+    assert.equal((await db.notes.get('note-original')).note, '笔记')
+    assert.equal((await db.pdfAnnotationFiles.get('pdf-hash')).annotations.length, 1)
+    const before = await db.books.count()
+    await assert.rejects(StorageService.importBackup(blob.slice(0, blob.size - 50)))
+    assert.equal(await db.books.count(), before)
+  } finally {
+    for (const [method, original] of originals) opfs[method] = original
+    Object.assign(StorageService, { useOPFS: false })
+  }
+})
+
+test('archive schema validation rejects incomplete books before writing anything', async () => {
+  const blob = await createBackupArchive((async function* () {
+    yield { collection: 'books', id: 'incomplete', value: { ...book('incomplete'), rawFile: undefined, cover: null } }
+  })())
+  await assert.rejects(StorageService.importBackup(blob), /不完整/)
+  assert.equal(await db.books.count(), 0)
+})
+
+test('archive accepts books with empty notes and bookmarks and rejects mismatched associations', async () => {
+  await db.books.put(book())
+  await db.parsedBooks.put(parsed())
+  const blob = await StorageService.exportBackup()
+  await db.deleteAllData()
+  await StorageService.importBackup(blob)
+  assert.equal(await db.books.count(), 1)
+  assert.equal(await db.bookmarks.count(), 0)
+  const invalid = await createBackupArchive((async function* () {
+    yield { collection: 'notes', id: 'book-1', value: [{ bookId: 'other-book', id: 'note' }] }
+  })())
+  await assert.rejects(StorageService.importBackup(invalid), /不匹配/)
+  assert.equal(await db.notes.count(), 0)
 })

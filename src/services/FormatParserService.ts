@@ -3,14 +3,14 @@ import type { ParsedBook } from '@/types'
 const SUPPORTED_FORMATS = ['txt', 'md', 'epub', 'pdf', 'mobi', 'docx']
 
 export class FormatParserService {
-  static async parse(file: File): Promise<ParsedBook> {
+  static async parse(file: File, source?: ArrayBuffer): Promise<ParsedBook> {
     const format = this.getFormat(file.name)
 
     if (!this.supportsFormat(format)) {
       throw new Error(`不支持的文件格式: ${format}。支持的格式: ${SUPPORTED_FORMATS.join(', ')}`)
     }
 
-    const arrayBuffer = await file.arrayBuffer()
+    const arrayBuffer = source ?? await file.arrayBuffer()
 
     switch (format) {
       case 'txt':

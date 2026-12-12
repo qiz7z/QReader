@@ -44,7 +44,7 @@ Ebook Reader is a pure frontend single-page application that supports multiple e
 - Grid/list view of all books
 - Display cover, title, author, file size, reading time
 - Delete books (cascade delete bookmarks and notes)
-- **Magic Academy UI**: Immersive brand visuals on Home and Library pages
+- **Editorial reading workspace**: Calm typography, clear navigation and curated cover display
 
 ### 📖 Reading Experience
 - Unified rendering for multiple formats
@@ -387,11 +387,13 @@ Database name: `EbookReaderDB`
 
 ### Data Export/Import
 
-**Export**: Settings page → Export Data → Download JSON backup
+**Export**: Settings page → Export Data → Download a `.qreader` backup
 
-**Import**: Settings page → Import Data → Select JSON file → Restore
+**Import**: Settings page → Import Data → Select `.qreader` or a legacy JSON file → Validate and restore
 
-**Backup File Format**:
+New backups use a `QREADER-BACKUP-3` record container. Original files and covers remain binary, avoiding whole-library Base64 conversion. CRC32 checksums and a completion marker are validated before writes, and the interface shows processing progress. OPFS exports reuse file slices. A storage failure during restoration can leave some records merged; importing again is supported after resolving the storage issue.
+
+**Supported Legacy JSON Format**:
 ```json
 {
   "version": 1,
@@ -466,6 +468,14 @@ npm test
 
 # Browser regression tests (isolated library; requires Microsoft Edge)
 npm run test:browser
+# Responsive layouts, keyboard interactions, themes and settings synchronization
+npm run test:ui
+
+# Read-aloud and backup interface regression (isolated libraries)
+npm run test:tts
+npm run test:backup
+# After building: Electron production UI and local endpoints (isolated profile)
+npm run test:desktop
 
 # Optional CPU inference threads (resource-saving default: at most 2; more threads increase load)
 PowerShell: `$env:QR_TTS_THREADS='8'; npm run server`
@@ -504,7 +514,7 @@ npm run electron:build:nsis       # Installer only
 npm run electron:build:portable   # Portable only
 ```
 
-Output: `releases/QReader-1.2.2-Setup.exe` (NSIS installer) and `releases/QReader-1.2.2.exe` (Portable)
+Output: `releases/QReader-1.2.5-Setup.exe` (NSIS installer) and `releases/QReader-1.2.5.exe` (Portable)
 
 The Electron version has built-in TTS proxy, plus falls back to system voice.
 
@@ -561,7 +571,7 @@ A: Yes, the app uses responsive design and supports mobile browsers. Note that O
 
 ### Q: How to backup data?
 
-A: Settings page → Click "Export Data" button → Download JSON backup file. To restore, click "Import Data" and select the backup file. Backups include books, bookmarks, notes, reading progress, and PDF pen/highlighter annotations.
+A: Settings page → Click "Export Data" → Download a `.qreader` backup. To restore, click "Import Data" and select the backup file; legacy JSON versions 1/2 remain supported. Backups include books, bookmarks, notes, reading progress, and PDF pen/highlighter annotations. New backups process binary files per record and validate integrity before restoring. Legacy JSON imports still parse the entire file in memory.
 
 ### Q: Does my browser support OPFS?
 
@@ -660,7 +670,7 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 ### 🎨 UI / Theme
 
 #### New Features
-- **Magic Academy UI**: Redesigned Home and Library pages with magic academy theme
+- **Editorial workspace UI**: Clear hierarchy, refined cover grid and responsive workspace navigation
 - **QReader Rebrand**: Horizontal logo + brand name layout, transparent background, blue icon
 - **PDF Fullscreen**: Fullscreen reading mode with bottom-right floating toggle button
 - **Reading Info Bar**: Floating bottom-left info bar with real-time clock and word count

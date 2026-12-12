@@ -110,6 +110,19 @@ export class OPFSStorage {
     }
   }
 
+  async readBlob(path: string[], filename: string): Promise<Blob | null> {
+    await this.ensureInitialized()
+    if (!this.root || !this.isAvailable) return null
+    try {
+      const dir = await this.getDirectory(this.root, path, false)
+      const file = await dir.getFileHandle(filename, { create: false })
+      return await file.getFile()
+    } catch (error) {
+      if ((error as Error).name === 'NotFoundError') return null
+      throw error
+    }
+  }
+
   async deleteFile(path: string[], filename: string): Promise<void> {
     await this.ensureInitialized()
     if (!this.root || !this.isAvailable) return

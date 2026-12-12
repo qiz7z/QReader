@@ -1,776 +1,97 @@
 <template>
-  <div class="home-view qr-starfield">
-    <!-- 星空粒子背景 -->
-    <div class="magic-particles">
-      <div class="particle" v-for="i in 30" :key="i" :style="particleStyle(i)"></div>
-    </div>
-
-    <!-- 主横幅区域 -->
-    <main class="hero-section">
-      <div class="hero-content">
-        <!-- 品牌标识 -->
-        <div class="brand-section">
-          <div class="brand-identity">
-            <div class="logo-wrapper">
-              <img src="/qreader-icon-transparent.png" alt="QReader Logo" class="logo-image" />
-            </div>
-            <h1 class="brand-title">
-              <span class="brand-title-text">QReader</span>
-              <div class="brand-title-glow"></div>
-            </h1>
-          </div>
-          <p class="subtitle">
-            <span class="subtitle-cn">安静阅读系统</span>
-            <span class="subtitle-separator">·</span>
-            <span class="subtitle-en">Calm Reading OS</span>
-          </p>
-        </div>
-
-        <!-- 特性展示 -->
-        <div class="features-grid" role="list">
-          <div class="feature-card" role="listitem">
-            <div class="feature-icon-wrapper">
-              <svg class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M12 2L4 7v10l8 5 8-5V7l-8-5z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M12 22V12M12 12L4 7M12 12l8-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">多格式支持</h3>
-            <p class="feature-desc">TXT、EPUB、PDF、MOBI、DOCX、Markdown</p>
-          </div>
-
-          <div class="feature-card" role="listitem">
-            <div class="feature-icon-wrapper">
-              <svg class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">完全离线</h3>
-            <p class="feature-desc">数据本地存储，保护隐私安全</p>
-          </div>
-
-          <div class="feature-card" role="listitem">
-            <div class="feature-icon-wrapper">
-              <svg class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M12 3L14 9L20 9L15 14L17 20L12 16L7 20L9 14L4 9L10 9L12 3Z" 
-                      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">书签笔记</h3>
-            <p class="feature-desc">标注、高亮、进度管理</p>
+  <div class="home-view workspace-page">
+    <WorkspaceHeader />
+    <main class="workspace-content">
+      <section class="home-hero" aria-labelledby="home-title">
+        <div class="hero-copy">
+          <p class="workspace-eyebrow">YOUR PERSONAL READING SPACE</p>
+          <h1 v-if="locale === 'zh'" id="home-title">把时间，<br />留给<span>阅读。</span></h1>
+          <h1 v-else id="home-title">Make time<br />for <span>reading.</span></h1>
+          <p class="hero-description">{{ t('收藏值得读的书，留住值得记的句子。') }}<br class="desktop-break" />{{ t('在自己的节奏里，读完下一页。') }}</p>
+          <div class="hero-actions">
+            <button class="cta-button workspace-action" :aria-label="t('进入我的书架')" @click="router.push('/library')">
+              {{ t('进入我的书库') }}
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
+            </button>
+            <span class="local-note"><i aria-hidden="true"></i>{{ t('本地存储，自在阅读') }}</span>
           </div>
         </div>
-
-        <!-- 主操作按钮 -->
-        <div class="cta-section">
-          <button 
-            class="cta-button" 
-            @click="enterLibrary"
-            type="button"
-            aria-label="进入我的书架"
-          >
-            <span class="button-inner">
-              <svg class="button-icon-left" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M4 4h16v16H4z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M8 4v16M12 4v16M16 4v16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-              <span class="button-text">进入书库</span>
-              <svg class="button-icon-right" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M9 18l6-6-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </span>
-            <span class="button-loading" aria-hidden="true"></span>
-          </button>
-          <p class="cta-hint">
-            <svg class="hint-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0-.33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 .33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" 
-                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            支持本地电子书导入，无需联网
-          </p>
+        <div class="reading-composition" aria-hidden="true">
+          <div class="composition-orbit"></div>
+          <div class="composition-rule"><span>{{ t('慢下来，读进去。') }}</span><i></i></div>
+          <div class="art-book art-book-back"><span>QREADER</span></div>
+          <div class="art-book art-book-front">
+            <div class="book-edition">THE READING COLLECTION</div>
+            <div v-if="locale === 'zh'" class="book-art-title">阅读<br />自有<br />回响。</div>
+            <div v-else class="book-art-title book-art-title-en">Read<br />at your<br />own pace.</div>
+            <div class="book-art-rule"></div>
+          <div class="book-art-imprint">QReader <span>{{ t('私人阅读空间') }}</span></div>
+          </div>
+          <div class="composition-caption"><span>{{ t('一方书库，一段自己的时间。') }}</span><span>01 — ∞</span></div>
         </div>
-
-        <!-- 装饰分割线 -->
-        <div class="decorative-line" aria-hidden="true">
-          <div class="line-segment"></div>
-          <div class="line-dot"></div>
-          <div class="line-segment"></div>
-        </div>
-
-        <!-- Footer -->
-        <footer class="page-footer">
-          <p class="footer-text">
-            <span>© 2025 QReader</span>
-            <span class="footer-bullet">•</span>
-            <span>本地优先的安静阅读体验</span>
-          </p>
-        </footer>
-      </div>
+      </section>
+      <section class="home-features" :aria-label="t('阅读体验')">
+        <article class="feature">
+          <span class="feature-number">01</span>
+          <div><h2>{{ t('好书，各有其形。') }}</h2><p>{{ t('TXT、EPUB、PDF、MOBI、DOCX、Markdown，收进同一座书库。') }}</p></div>
+        </article>
+        <article class="feature">
+          <span class="feature-number">02</span>
+          <div><h2>{{ t('读过的，都有迹可循。') }}</h2><p>{{ t('从上次停下的地方继续，用书签和笔记留下自己的思考。') }}</p></div>
+        </article>
+        <article class="feature">
+          <span class="feature-number">03</span>
+          <div><h2>{{ t('换个方式，继续阅读。') }}</h2><p>{{ t('滚动、翻页，或是听一段文字。让阅读适应当下的你。') }}</p></div>
+        </article>
+      </section>
+      <footer class="home-footer"><span>{{ t('QReader · 为专注而设计') }}</span><span>{{ t('书籍与阅读记录，保存在你的设备上') }}</span></footer>
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
-
+import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
+import { useLocale } from '@/utils/i18n'
 const router = useRouter()
-
-const enterLibrary = () => {
-  router.push('/library')
-}
-
-// 星空粒子随机样式生成
-function particleStyle(_index: number) {
-  const delay = Math.random() * 5
-  const duration = 3 + Math.random() * 4
-  const left = Math.random() * 100
-  const size = 2 + Math.random() * 4
-  const top = Math.random() * 100
-  return {
-    '--delay': `${delay}s`,
-    '--duration': `${duration}s`,
-    '--left': `${left}%`,
-    '--top': `${top}%`,
-    '--size': `${size}px`,
-  }
-}
+const { t, locale } = useLocale()
 </script>
 
 <style scoped>
-/* ============================================
-   魔法粒子背景
-   ============================================ */
-@keyframes float {
-  0%, 100% { transform: translateY(0px) translateX(0px); opacity: 0; }
-  10% { opacity: 0.6; }
-  90% { opacity: 0.6; }
-  100% { transform: translateY(-100vh) translateX(20px); opacity: 0; }
-}
-
-@keyframes glow {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 0.8; }
-}
-
-.magic-particles {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  overflow: hidden;
-}
-
-.particle {
-  position: absolute;
-  left: var(--left);
-  top: var(--top);
-  width: var(--size);
-  height: var(--size);
-  background: radial-gradient(circle, rgba(200, 216, 240, 0.9) 0%, rgba(180, 200, 240, 0.4) 40%, transparent 70%);
-  border-radius: 50%;
-  animation: twinkle calc(var(--duration) * 2) ease-in-out infinite;
-  animation-delay: var(--delay);
-  box-shadow: 0 0 calc(var(--size) * 2) rgba(200, 216, 240, 0.3);
-}
-
-@keyframes twinkle {
-  0%, 100% { opacity: 0.2; transform: scale(0.8); }
-  50% { opacity: 1; transform: scale(1.2); }
-}
-
-/* ============================================
-   CSS 变量系统 - 月明星稀主题
-   ============================================ */
-.home-view {
-  --color-bg: #0c1527;
-  --color-bg-card: rgba(14, 26, 50, 0.75);
-  --color-text-primary: #c8d8f0;
-  --color-text-secondary: #8ea4c4;
-  --color-text-tertiary: #5e7294;
-  --color-border: rgba(100, 140, 200, 0.18);
-  --color-brand: linear-gradient(135deg, #7cb3f5 0%, #5a9cf4 50%, #4a8ce3 100%);
-  --color-brand-solid: #7cb3f5;
-  --color-accent: #bfa85a;
-  --color-gold: #bfa85a;
-  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(100, 140, 200, 0.08);
-  --shadow-hover: 0 6px 24px rgba(70, 120, 200, 0.15), 0 0 0 1px rgba(100, 140, 200, 0.15);
-  --shadow-button: 0 4px 18px rgba(124, 179, 245, 0.25);
-  --shadow-button-hover: 0 8px 28px rgba(124, 179, 245, 0.35);
-}
-
-/* ============================================
-   基础布局
-   ============================================ */
-.home-view {
-  height: 100vh;
-  max-height: 100vh;
-  overflow: hidden;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 60px 24px 40px;
-  color: var(--color-text-primary);
-  position: relative;
-  /* 固定星空背景，不受主题切换影响 */
-  background:
-    radial-gradient(circle at 78% 12%, rgba(200, 216, 240, 0.18) 0%, rgba(200, 216, 240, 0.08) 8%, transparent 22%),
-    radial-gradient(circle at 78% 12%, rgba(240, 244, 255, 0.12) 0%, transparent 18%),
-    radial-gradient(ellipse at 50% 0%, rgba(30, 50, 100, 0.35) 0%, transparent 55%),
-    linear-gradient(180deg, #070b14 0%, #0c1527 35%, #0f1a30 70%, #121e38 100%) !important;
-  background-color: #070b14 !important;
-}
-
-/* ============================================
-   主内容区
-   ============================================ */
-.hero-section {
-  position: relative;
-  z-index: 1;
-  max-width: 900px;
-  width: 100%;
-}
-
-.hero-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-
-/* ============================================
-   品牌标识
-   ============================================ */
-.brand-section {
-  margin-bottom: 40px;
-}
-
-.brand-identity {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 20px;
-  margin-bottom: 16px;
-}
-
-.logo-wrapper {
-  flex-shrink: 0;
-  animation: logoFloat 4s ease-in-out infinite;
-}
-
-@keyframes logoFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
-}
-
-.logo-image {
-  width: 90px;
-  height: 90px;
-  filter: drop-shadow(0 0 16px rgba(124, 179, 245, 0.4))
-    drop-shadow(0 4px 12px rgba(0, 0, 0, 0.3));
-  transition: filter 0.3s ease;
-}
-
-.logo-wrapper:hover .logo-image {
-  filter: drop-shadow(0 0 24px rgba(124, 179, 245, 0.6));
-}
-
-.brand-title {
-  font-size: 56px;
-  font-weight: 700;
-  font-family: 'STLiti', '华文隶书', 'Playfair Display', 'Georgia', serif;
-  letter-spacing: 8px;
-  line-height: 1;
-  position: relative;
-  display: inline-block;
-}
-
-.brand-title-text {
-  /* 月光渐变 */
-  background: linear-gradient(
-    180deg,
-    #f0f4ff 0%,
-    #c8d8f0 40%,
-    #a8bdd8 60%,
-    #8ea4c4 100%
-  );
-  background-size: 100% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  /* 月光光晕 */
-  filter: 
-    drop-shadow(0 1px 0 rgba(180, 200, 240, 0.3))
-    drop-shadow(0 2px 4px rgba(0, 0, 0, 0.4))
-    drop-shadow(0 0 16px rgba(124, 179, 245, 0.35));
-  position: relative;
-  z-index: 2;
-}
-
-/* 装饰花纹 - 左上角 */
-.brand-title::before {
-  content: '✦';
-  position: absolute;
-  top: -18px;
-  left: -28px;
-  font-size: 20px;
-  color: #7cb3f5;
-  text-shadow: 0 0 10px rgba(124, 179, 245, 0.6);
-  animation: starFloat 4s ease-in-out infinite;
-}
-
-/* 装饰花纹 - 右下角 */
-.brand-title::after {
-  content: '✦';
-  position: absolute;
-  bottom: -18px;
-  right: -28px;
-  font-size: 20px;
-  color: #7cb3f5;
-  text-shadow: 0 0 10px rgba(124, 179, 245, 0.6);
-  animation: starFloat 4s ease-in-out infinite reverse;
-}
-
-@keyframes starFloat {
-  0%, 100% { 
-    transform: scale(1) rotate(0deg);
-    opacity: 0.6;
-  }
-  50% { 
-    transform: scale(1.15) rotate(180deg);
-    opacity: 0.9;
-  }
-}
-
-.brand-title-glow {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 1;
-  filter: blur(12px);
-  opacity: 0.4;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(124, 179, 245, 0.25) 0%,
-    transparent 70%
-  );
-  animation: glowPulse 3s ease-in-out infinite;
-}
-
-@keyframes glowPulse {
-  0%, 100% { transform: scale(1); opacity: 0.35; }
-  50% { transform: scale(1.1); opacity: 0.5; }
-}
-
-/* ============================================
-   副标题区域
-   ============================================ */
-.subtitle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  margin: 0;
-  font-size: 16px;
-  font-weight: 400;
-  color: var(--color-text-secondary);
-  letter-spacing: 3px;
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-}
-
-.subtitle-cn {
-  display: inline-block;
-}
-
-.subtitle-separator {
-  color: var(--color-accent);
-  opacity: 0.5;
-}
-
-.subtitle-en {
-  font-style: italic;
-}
-
-/* ============================================
-   特性网格 - Bento Grid 布局
-   ============================================ */
-.features-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-  margin-bottom: 48px;
-  width: 100%;
-}
-
-.feature-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 24px 20px;
-  background: var(--color-bg-card);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
-  border: 1px solid var(--color-border);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  position: relative;
-  overflow: hidden;
-}
-
-.feature-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--color-brand);
-  opacity: 0;
-  transition: opacity 0.3s;
-}
-
-.feature-card:hover::before {
-  opacity: 1;
-}
-
-.feature-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-hover);
-  border-color: rgba(124, 179, 245, 0.25);
-}
-
-.feature-card:hover .feature-icon-wrapper {
-  animation: iconFloat 1.5s ease-in-out infinite;
-  box-shadow: 0 0 28px rgba(124, 179, 245, 0.3);
-}
-
-@keyframes iconFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-}
-
-.feature-icon-wrapper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  margin-bottom: 16px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(124, 179, 245, 0.15) 0%, rgba(90, 156, 244, 0.12) 100%);
-  color: #7cb3f5;
-  box-shadow: 0 0 20px rgba(124, 179, 245, 0.15);
-}
-
-.feature-icon {
-  width: 28px;
-  height: 28px;
-}
-
-.feature-title {
-  margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  letter-spacing: 1px;
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-}
-
-.feature-desc {
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-text-tertiary);
-  line-height: 1.5;
-}
-
-/* ============================================
-   CTA 按钮区域
-   ============================================ */
-.cta-section {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 48px;
-}
-
-.cta-button {
-  position: relative;
-  padding: 18px 48px;
-  border: 1px solid rgba(124, 179, 245, 0.3);
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(124, 179, 245, 0.2) 0%, rgba(90, 156, 244, 0.2) 100%);
-  color: #7cb3f5;
-  font-size: 18px;
-  font-weight: 600;
-  cursor: pointer;
-  overflow: hidden;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: var(--shadow-button);
-  letter-spacing: 4px;
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-}
-
-.cta-button:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-button-hover);
-  background: linear-gradient(135deg, rgba(124, 179, 245, 0.3) 0%, rgba(90, 156, 244, 0.3) 100%);
-  border-color: rgba(124, 179, 245, 0.5);
-}
-
-.cta-button:active {
-  transform: translateY(0);
-}
-
-.cta-button:focus {
-  outline: 3px solid rgba(124, 179, 245, 0.3);
-  outline-offset: 2px;
-}
-
-.button-inner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  position: relative;
-  z-index: 1;
-}
-
-.button-icon-left,
-.button-icon-right {
-  width: 24px;
-  height: 24px;
-  opacity: 0.9;
-}
-
-.button-icon-right {
-  transition: transform 0.3s ease;
-}
-
-.cta-button:hover .button-icon-right {
-  transform: translateX(4px);
-}
-
-.button-loading {
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(124, 179, 245, 0.25),
-    transparent
-  );
-  animation: shimmer 3s infinite;
-}
-
-@keyframes shimmer {
-  0% { left: -100%; }
-  100% { left: 100%; }
-}
-
-.cta-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 14px;
-  color: var(--color-text-tertiary);
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-}
-
-.hint-icon {
-  width: 16px;
-  height: 16px;
-  opacity: 0.7;
-}
-
-/* ============================================
-   装饰分割线
-   ============================================ */
-.decorative-line {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-bottom: 32px;
-}
-
-.line-segment {
-  width: 80px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
-  box-shadow: 0 0 8px rgba(191, 168, 90, 0.3);
-}
-
-.line-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  position: relative;
-  box-shadow: 0 0 10px rgba(191, 168, 90, 0.6);
-  animation: dotGlow 3s ease-in-out infinite;
-}
-
-@keyframes dotGlow {
-  0%, 100% { box-shadow: 0 0 10px rgba(191, 168, 90, 0.6); }
-  50% { box-shadow: 0 0 16px rgba(191, 168, 90, 1); }
-}
-
-.line-dot::before,
-.line-dot::after {
-  content: '';
-  position: absolute;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  opacity: 0.5;
-}
-
-.line-dot::before {
-  top: -6px;
-}
-
-.line-dot::after {
-  bottom: -6px;
-}
-
-/* ============================================
-   Footer
-   ============================================ */
-.page-footer {
-  margin-top: 16px;
-}
-
-.footer-text {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-text-tertiary);
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-}
-
-.footer-bullet {
-  opacity: 0.5;
-}
-
-/* ============================================
-   响应式设计
-   遵循移动优先原则
-   ============================================ */
-@media (max-width: 768px) {
-  .home-view {
-    padding: 32px 20px;
-  }
-
-  .main-title {
-    font-size: 42px;
-    letter-spacing: -0.5px;
-  }
-
-  .subtitle {
-    font-size: 15px;
-  }
-
-  .features-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .feature-card {
-    padding: 20px 16px;
-  }
-
-  .cta-button {
-    padding: 16px 36px;
-    font-size: 16px;
-    letter-spacing: 2px;
-  }
-
-  .line-segment {
-    width: 60px;
-  }
-}
-
-@media (max-width: 480px) {
-  .main-title {
-    font-size: 36px;
-  }
-
-  .subtitle {
-    font-size: 14px;
-    gap: 12px;
-  }
-
-  .feature-icon-wrapper {
-    width: 48px;
-    height: 48px;
-  }
-
-  .feature-icon {
-    width: 24px;
-    height: 24px;
-  }
-
-  .feature-title {
-    font-size: 15px;
-  }
-
-  .feature-desc {
-    font-size: 12px;
-  }
-
-  .cta-button {
-    padding: 14px 28px;
-    font-size: 15px;
-    letter-spacing: 1.5px;
-  }
-
-  .button-inner {
-    gap: 8px;
-  }
-
-  .button-icon-left,
-  .button-icon-right {
-    width: 20px;
-    height: 20px;
-  }
-}
-
-/* ============================================
-   动画性能优化
-   ============================================ */
-@media (prefers-reduced-motion: reduce) {
-  .logo-wrapper,
-  .feature-card:hover,
-  .cta-button:hover,
-  .button-icon-right,
-  .button-loading,
-  .particle,
-  .brand-title-glow,
-  .brand-title::before,
-  .brand-title::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}
-
-/* ============================================
-   打印样式
-   ============================================ */
-@media print {
-  .background-decoration,
-  .cta-button,
-  .cta-hint {
-    display: none;
-  }
-}
+.home-hero { display: grid; grid-template-columns: 1.15fr 1fr; align-items: center; gap: 48px; min-height: 580px; padding-block: 52px 64px; }
+.hero-copy { padding-block: 24px; }
+.hero-copy h1 { font-family: var(--editorial-font); font-size: clamp(48px, 5.3vw, 76px); line-height: 1.28; font-weight: 500; letter-spacing: -.045em; margin: 26px 0; }
+.hero-copy h1 span { color: var(--ws-accent); }
+.hero-description { color: var(--ws-muted); font-size: 16px; line-height: 2; margin: 0; }
+.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; margin-top: 36px; }
+.cta-button { min-height: 52px; padding-inline: 26px; font-size: 15px; }
+.cta-button svg { margin-left: 20px; }
+.local-note { color: var(--ws-muted); font-size: 12px; display: inline-flex; align-items: center; gap: 8px; }
+.local-note i { width: 5px; height: 5px; background: #a4bcb0; border-radius: 50%; }
+.reading-composition { position: relative; height: 464px; min-width: 0; }
+.composition-orbit { position: absolute; width: 360px; height: 360px; border: 1px solid #293543; border-radius: 50%; top: 48px; left: calc(50% - 180px); }
+.composition-orbit::after { content: ''; position: absolute; inset: -36px; border: 1px solid #202d3d; border-radius: 50%; }
+.art-book { position: absolute; box-sizing: border-box; width: 250px; height: 348px; border-radius: 2px 9px 9px 2px; box-shadow: 12px 24px 48px #03091266, inset 7px 0 9px #ffffff0a; }
+.art-book::before { content: ''; position: absolute; top: 0; bottom: 0; left: 12px; width: 2px; background: #00000020; box-shadow: 2px 0 2px #ffffff0b; }
+.art-book-back { background: #314a51; transform: rotate(-13deg); left: calc(50% - 136px); top: 70px; }
+.art-book-back span { position: absolute; bottom: 27px; left: 30px; color: #bcc7bb; font-size: 10px; letter-spacing: .2em; }
+.art-book-front { background: #d8c7a6; color: #293b3c; transform: rotate(8deg); left: calc(50% - 102px); top: 52px; padding: 32px 30px 24px 36px; }
+.book-edition { font-size: 8px; letter-spacing: .13em; color: #495953; }
+.book-art-title { font: 500 45px/1.28 var(--editorial-font); letter-spacing: .08em; margin-top: 28px; }
+.book-art-rule { height: 1px; width: 38px; background: #6d7b66; margin-top: 24px; }
+.book-art-imprint { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; font-size: 12px; font-family: Georgia, serif; }
+.book-art-imprint span { font-size: 8px; font-family: var(--ui-font); letter-spacing: .05em; }
+.composition-rule { position: absolute; top: 8px; right: 0; display: flex; align-items: center; gap: 12px; color: var(--ws-muted); font-size: 10px; letter-spacing: .16em; }
+.composition-rule i { width: 40px; height: 1px; background: var(--ws-border); }
+.composition-caption { position: absolute; bottom: 0; left: 30px; right: 0; display: flex; justify-content: space-between; gap: 16px; color: var(--ws-muted); font-size: 11px; letter-spacing: .06em; }
+.home-features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--ws-border); border-bottom: 1px solid var(--ws-border); padding-block: 32px; gap: 40px; }
+.feature { display: flex; align-items: baseline; gap: 18px; }
+.feature-number { font-size: 11px; color: var(--ws-accent); font-variant-numeric: tabular-nums; }
+.feature h2 { margin: 0 0 10px; font-size: 16px; font-weight: 500; }
+.feature p { margin: 0; color: var(--ws-muted); font-size: 13px; line-height: 1.9; max-width: 280px; }
+.home-footer { display: flex; justify-content: space-between; gap: 20px; padding-block: 24px 32px; color: var(--ws-muted); font-size: 11px; }
+@media (min-width: 1600px) { .home-hero { min-height: 640px; } }
+@media (max-width: 1000px) { .home-hero { gap: 20px; min-height: 520px; } .hero-actions { gap: 16px; } .art-book { width: 210px; height: 310px; } .book-art-title { font-size: 38px; } .reading-composition { height: 430px; } .book-art-rule { margin-top: 18px; } .book-art-imprint { gap: 8px; } .home-features { gap: 24px; } }
+@media (max-width: 760px) { .home-hero { grid-template-columns: 1fr; gap: 0; padding-block: 36px; min-height: 0; } .hero-copy h1 { font-size: clamp(46px, 9vw, 64px); } .hero-description { font-size: 15px; } .reading-composition { height: 370px; width: min(430px, 100%); margin: 32px auto 0; } .art-book-front { top: 26px; } .art-book-back { top: 40px; } .composition-orbit { width: 280px; height: 280px; left: calc(50% - 140px); top: 30px; } .composition-orbit::after { inset: -20px; } .composition-rule { display: none; } .composition-caption { left: 0; font-size: 10px; } .home-features { grid-template-columns: 1fr; gap: 28px; padding-block: 28px; } .feature p { max-width: none; } .home-footer { flex-direction: column; gap: 8px; } }
+@media (max-width: 380px) { .hero-copy h1 { font-size: 46px; } .desktop-break { display: none; } .hero-actions { gap: 18px; } .art-book-front { left: calc(50% - 90px); } .art-book-back { left: calc(50% - 112px); } .reading-composition { margin-top: 24px; } }
 </style>

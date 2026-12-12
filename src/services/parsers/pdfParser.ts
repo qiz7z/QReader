@@ -4,7 +4,9 @@ import type { ParsedBook, Chapter, TOCEntry } from '@/types'
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
 
 export async function parsePDF(file: File, arrayBuffer: ArrayBuffer): Promise<ParsedBook> {
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer })
+  // PDF.js transfers ownership to its worker. Keep the original import buffer
+  // intact so it can be saved without reading the File again.
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) })
   const pdf = await loadingTask.promise
 
   const content: Chapter[] = []

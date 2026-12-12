@@ -11,7 +11,7 @@
 
 import { StorageService } from '@/services/StorageService'
 import { getPdfFileId } from '@/utils/pdfFileId'
-import { profileStorageKey } from '@/services/GuestService'
+import { getActiveGuest } from '@/services/GuestService'
 
 export interface Point {
   x: number
@@ -24,6 +24,9 @@ export interface PdfAnnotation {
   type: 'pen' | 'highlight' | 'underline' | 'highlighter'
   color: string
   width: number
+  // Record the drawing surface, so points survive zoom and screen DPI changes.
+  coordinateWidth?: number
+  coordinateHeight?: number
   points?: Point[]
   opacity?: number
   createdAt: number
@@ -46,14 +49,25 @@ const loading = new Map<string, Promise<PdfAnnotation[]>>()
 const writes = new Map<string, Promise<boolean>>()
 const failedWrites = new Set<string>()
 
+function getScope(fileId: string) {
+  const profileId = getActiveGuest()?.id || 'default'
+  return { profileId, key: `${profileId}\0${fileId}` }
+}
+
+function copyAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
+  return annotations.map(annotation => ({ ...annotation, points: annotation.points?.map(point => ({ ...point })) }))
+}
+
 function generateId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 9)}`
 }
 
 /** 从旧版 localStorage 读取（仅迁移用） */
-function readLegacy(fileId: string): PdfAnnotation[] {
+function readLegacy(fileId: string, profileId = getActiveGuest()?.id || 'default'): PdfAnnotation[] {
   try {
-    const raw = localStorage.getItem(profileStorageKey(`${LEGACY_PREFIX}${fileId}`))
+    const key = `${LEGACY_PREFIX}${fileId}`
+    const scopedKey = profileId === 'default' ? key : `${profileId}:${key}`
+    const raw = localStorage.getItem(scopedKey)
     if (!raw) return []
     const parsed: AnnotationData = JSON.parse(raw)
     return parsed.annotations || []
@@ -64,85 +78,108 @@ function readLegacy(fileId: string): PdfAnnotation[] {
 
 /** 初始化某个 fileId：OPFS 优先，localStorage 兜底迁移 */
 async function ensureLoaded(fileId: string): Promise<PdfAnnotation[]> {
-  if (memoryCache.has(fileId)) return memoryCache.get(fileId)!
-  const pending = loading.get(fileId)
+  const { profileId, key } = getScope(fileId)
+  if (memoryCache.has(key)) return memoryCache.get(key)!
+  const pending = loading.get(key)
   if (pending) return pending
-  const task = readAnnotations(fileId).finally(() => { loading.delete(fileId) })
-  loading.set(fileId, task)
+  const task = readAnnotations(fileId, profileId, key).finally(() => { loading.delete(key) })
+  loading.set(key, task)
   return task
 }
 
-async function readAnnotations(fileId: string): Promise<PdfAnnotation[]> {
+async function readAnnotations(fileId: string, profileId: string, key: string): Promise<PdfAnnotation[]> {
 
   // 1. 尝试 OPFS
   try {
-    const data = await StorageService.getAnnotationFile(fileId)
-    if (memoryCache.has(fileId)) return memoryCache.get(fileId)!
+    const data = await StorageService.getAnnotationFile(fileId, profileId)
+    if (memoryCache.has(key)) return memoryCache.get(key)!
+    if (data && !Array.isArray(data.annotations)) throw new Error('PDF 标注格式无效，已保留原文件。')
     if (data && Array.isArray(data.annotations)) {
-      memoryCache.set(fileId, data.annotations)
-      fileNameCache.set(fileId, data.fileName || '')
+      memoryCache.set(key, data.annotations)
+      fileNameCache.set(key, data.fileName || '')
       return data.annotations
     }
   } catch (e) {
-    console.error('[AnnotationStorage] 读取标注失败:', e)
-    // Keep the legacy localStorage recovery path available when the active backend is temporarily unavailable.
+    // A failed read is not an empty document: do not let new ink overwrite it.
+    if (e instanceof Error && e.message.includes('PDF 标注')) throw e
+    if (!readLegacy(fileId, profileId).length) throw e
   }
 
   // 2. 旧版 localStorage 数据迁移
-  const legacy = readLegacy(fileId)
+  const legacy = readLegacy(fileId, profileId)
   if (legacy.length > 0) {
-    memoryCache.set(fileId, legacy)
+    memoryCache.set(key, legacy)
     // 异步写入 OPFS，成功后清除旧 localStorage 条目
-    void persist(fileId, legacy).then(ok => {
+    void persist(fileId, legacy, profileId).then(ok => {
       if (ok) {
-        try { localStorage.removeItem(profileStorageKey(`${LEGACY_PREFIX}${fileId}`)) } catch {}
+        const legacyKey = `${LEGACY_PREFIX}${fileId}`
+        try { localStorage.removeItem(profileId === 'default' ? legacyKey : `${profileId}:${legacyKey}`) } catch {}
       }
     })
     return legacy
   }
 
-  memoryCache.set(fileId, [])
+  memoryCache.set(key, [])
   return []
 }
 
 /** 异步落盘到 OPFS */
-async function persist(fileId: string, annotations: PdfAnnotation[]): Promise<boolean> {
+async function persist(fileId: string, annotations: PdfAnnotation[], profileId = getActiveGuest()?.id || 'default'): Promise<boolean> {
   const snapshot: PdfAnnotation[] = JSON.parse(JSON.stringify(annotations))
-  const task = (writes.get(fileId) ?? Promise.resolve(true)).then(async () => {
+  const key = `${profileId}\0${fileId}`
+  const task = (writes.get(key) ?? Promise.resolve(true)).then(async () => {
     try {
+      // The active backend/OPFS namespace is mutable; never send an old
+      // workspace's queued drawings through a newer workspace binding.
+      if ((getActiveGuest()?.id || 'default') !== profileId) throw new Error('阅读空间已切换，请返回原空间保存 PDF 标注。')
       const data: AnnotationData = {
         fileId,
-        fileName: fileNameCache.get(fileId) || '',
+        fileName: fileNameCache.get(key) || '',
         annotations: snapshot,
         lastModified: Date.now()
       }
-      await StorageService.saveAnnotationFile(data)
-      failedWrites.delete(fileId)
+      await StorageService.saveAnnotationFile(data, profileId)
+      failedWrites.delete(key)
       return true
     } catch (e) {
-      failedWrites.add(fileId)
+      failedWrites.add(key)
       console.error('[AnnotationStorage] 保存标注失败:', e)
       return false
     }
   })
-  writes.set(fileId, task)
-  try { return await task } finally { if (writes.get(fileId) === task) writes.delete(fileId) }
+  writes.set(key, task)
+  try { return await task } finally { if (writes.get(key) === task) writes.delete(key) }
 }
 
 /** Wait for queued drawing writes before creating a backup. */
 export async function flushAnnotationWrites(): Promise<void> {
-  await Promise.all(writes.values())
-  const results = await Promise.all([...failedWrites].map(id => persist(id, memoryCache.get(id) ?? [])))
-  if (results.some(ok => !ok)) throw new Error('PDF 标注尚未保存成功，请重试')
+  const profileId = getActiveGuest()?.id || 'default'
+  while (true) {
+    // Writes for one PDF are serialized, but a newer gesture can enqueue a
+    // replacement promise while this flush is awaiting the previous one.
+    // Drain until the queue is truly empty before reporting the file saved.
+    const pending = [...writes.values()]
+    if (pending.length) await Promise.all(pending)
+    if (writes.size) continue
+
+    const failed = [...failedWrites].filter(key => key.startsWith(`${profileId}\0`))
+    if (!failed.length) return
+    const results = await Promise.all(failed.map(key => {
+      const fileId = key.slice(profileId.length + 1)
+      return persist(fileId, memoryCache.get(key) ?? [], profileId)
+    }))
+    if (results.some(ok => !ok)) throw new Error('PDF 标注尚未保存成功，请重试')
+  }
 }
 
 /**
  * 保存标注数据（同步更新内存 + 异步落盘）
  */
 export function saveAnnotations(fileId: string, fileName: string, annotations: PdfAnnotation[]): void {
-  if (fileName) fileNameCache.set(fileId, fileName)
-  memoryCache.set(fileId, annotations)
-  void persist(fileId, annotations)
+  const { profileId, key } = getScope(fileId)
+  if (fileName) fileNameCache.set(key, fileName)
+  memoryCache.set(key, copyAnnotations(annotations))
+  void persist(fileId, annotations, profileId)
 }
 
 /**
@@ -152,22 +189,24 @@ export function saveAnnotations(fileId: string, fileName: string, annotations: P
  * 因此用 ensureLoaded 版本保证时序。
  */
 export function loadAnnotations(fileId: string): PdfAnnotation[] {
-  if (memoryCache.has(fileId)) return memoryCache.get(fileId)!
-  void ensureLoaded(fileId)
+  const { key } = getScope(fileId)
+  if (memoryCache.has(key)) return copyAnnotations(memoryCache.get(key)!)
+  void ensureLoaded(fileId).catch(error => console.error('[AnnotationStorage] 读取标注失败:', error))
   return []
 }
 
 /** 异步版本：确保 OPFS/localStorage 数据已装载后再返回 */
 export async function loadAnnotationsAsync(fileId: string): Promise<PdfAnnotation[]> {
-  return await ensureLoaded(fileId)
+  return copyAnnotations(await ensureLoaded(fileId))
 }
 
 /**
  * 清除标注数据
  */
 export function clearAnnotations(fileId: string): void {
-  memoryCache.set(fileId, [])
-  void persist(fileId, [])
+  const { profileId, key } = getScope(fileId)
+  memoryCache.set(key, [])
+  void persist(fileId, [], profileId)
 }
 
 /**
@@ -196,8 +235,14 @@ export function addAnnotation(
  * 删除标注
  */
 export function deleteAnnotation(fileId: string, annotationId: string): void {
+  deleteAnnotations(fileId, [annotationId])
+}
+
+/** Erasing one gesture is one disk write, even when it removes many strokes. */
+export function deleteAnnotations(fileId: string, annotationIds: string[]): void {
   const annotations = loadAnnotations(fileId)
-  const filtered = annotations.filter(a => a.id !== annotationId)
+  const ids = new Set(annotationIds)
+  const filtered = annotations.filter(a => !ids.has(a.id))
 
   if (filtered.length !== annotations.length) {
     saveAnnotations(fileId, '', filtered)

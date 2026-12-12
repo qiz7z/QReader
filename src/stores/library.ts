@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { nextTick, ref } from 'vue'
+import { ref } from 'vue'
 import type { BookRecord } from '@/types'
 import { StorageService } from '@/services/StorageService'
 
@@ -21,8 +21,6 @@ export const useLibraryStore = defineStore('library', () => {
 
   const importingBooks = ref<ImportingBook[]>([])
 
-  const BATCH_SIZE = 4
-
   function applyFilter() {
     const query = searchQuery.value.toLowerCase()
     if (!query) {
@@ -37,34 +35,11 @@ export const useLibraryStore = defineStore('library', () => {
   async function loadBooks() {
     isLoading.value = true
     loadProgress.value = 0
-    const startTime = Date.now()
     try {
-      // Load the metadata once. The old per-batch call rescanned the entire library.
-      const allBooks = await StorageService.getAllBooks()
-      const total = allBooks.length
-      if (total === 0) {
-        books.value = []
-        applyFilter()
-        return
-      }
-
-      const loaded: BookRecord[] = []
-      const batches = Math.ceil(total / BATCH_SIZE)
-
-      for (let i = 0; i < batches; i++) {
-        const batch = allBooks.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE)
-        loaded.push(...batch)
-        books.value = [...loaded]
-        applyFilter()
-        loadProgress.value = Math.round(((i + 1) / batches) * 100)
-        await nextTick()
-      }
+      books.value = await StorageService.getBookIndex()
+      applyFilter()
     } finally {
       loadProgress.value = 100
-      const elapsed = Date.now() - startTime
-      if (elapsed < 500) {
-        await new Promise((r) => setTimeout(r, 500 - elapsed))
-      }
       isLoading.value = false
     }
   }
@@ -86,7 +61,8 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function addBook(book: BookRecord) {
-    books.value.unshift(book)
+    const { rawFile: _raw, cover: _cover, ...metadata } = book
+    books.value.unshift({ ...metadata, cover: null } as BookRecord)
     applyFilter()
   }
 

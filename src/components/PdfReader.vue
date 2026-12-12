@@ -2,11 +2,11 @@
   <div class="pdf-reader">
     <div v-if="loading" class="loading">正在加载 PDF...</div>
     <div v-else-if="error" class="error">{{ error }}</div>
-    <div v-else>
+    <div v-else class="pdf-document">
       <div ref="pagesWrapperRef" class="pdf-pages-wrapper" @scroll.passive="onScroll">
-        <div ref="pagesElRef" class="pdf-pages">
+        <div ref="pagesElRef" class="pdf-pages" :style="{ height: `${layoutHeight}px` }">
           <div
-            v-for="pageNum in totalPages"
+            v-for="pageNum in visiblePages"
             :key="pageNum"
             class="pdf-page-wrapper"
             :data-page="pageNum"
@@ -19,10 +19,13 @@
               class="annotation-overlay"
               :class="{ 'annotation-eraser': eraserMode, 'annotation-hidden': !annotationMode }"
               :data-page="pageNum"
-              @mousedown="handleAnnotationStart"
-              @mousemove="handleAnnotationMove"
-              @mouseup="handleAnnotationUp"
-              @mouseleave="handleAnnotationLeave"
+              @pointerdown="handleAnnotationStart"
+              @pointermove="handleAnnotationMove"
+              @pointerup="handleAnnotationUp"
+              @pointercancel="cancelGesture"
+              @lostpointercapture="cancelGesture"
+              @click.stop=""
+              @contextmenu="handleAnnotationContextMenu"
             ></canvas>
           </div>
         </div>
@@ -32,9 +35,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PdfAnnotation, Point } from '@/utils/annotationStorage'
+import { pageOffsets, pageAtOffset } from '@/utils/pdfPageLayout'
+import { strokeHitsSweep, strokeIntersectsPolygon } from '@/utils/pdfAnnotationGeometry'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
 
@@ -56,7 +61,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'annotations-change', annotations: PdfAnnotation[]): void
-  (e: 'erase-annotation', annotationId: string): void
+  (e: 'erase-annotations', annotationIds: string[]): void
   (e: 'position-change'): void
   (e: 'ready', data: ArrayBuffer): void
 }>()
@@ -72,34 +77,57 @@ const renderTasks = new Map<number, any>()
 // Reserve the page before getPage() resolves so scroll and resize cannot
 // start overlapping PDF.js renders on the same canvas.
 const pendingRenders = new Map<number, object>()
+const loadedPages = new Map<number, any>()
 /** 已成功渲染过的页（缓存，滚回时跳过重渲） */
 const renderedPages = new Set<number>()
 /** 每页 CSS 占位高度（BASE_RENDER_SCALE 下，响应式以便模板刷新） */
 const pageHeights = ref<Record<number, number>>({})
+const pageWidths = ref<Record<number, number>>({})
+const layoutScale = ref(props.scale)
+const visiblePages = ref<number[]>([])
+const ratio = computed(() => layoutScale.value / BASE_RENDER_SCALE)
+const offsets = computed(() => pageOffsets(Array.from({ length: totalPages.value }, (_, i) => pageHeights.value[i + 1] || 1600)))
+const layoutHeight = computed(() => 80 + (offsets.value[totalPages.value] || 0) * ratio.value)
 let pdfDoc: any = null
 let scrollRafId = 0
 
-// 标注相关（高频变量用非响应式，避免每点触发依赖追踪）
-const isDrawing = ref(false)
-let currentPoints: Point[] = []
-const currentPageNum = ref<number>(0)
-let cachedRect: DOMRect | null = null
-let lassoSnapshot: HTMLCanvasElement | null = null
-
-const isErasing = ref(false)
-let eraserPoints: Point[] = []
-const erasedIds = ref<Set<string>>(new Set())
-const eraserPageNum = ref(0)
+// Old files omitted the surface size. Keep their original interpretation for
+// this session; new strokes always store their own coordinate dimensions.
+const legacyDpr = Number(window.devicePixelRatio || 1)
+type Gesture = {
+  pointerId: number
+  canvas: HTMLCanvasElement
+  page: number
+  tool: 'pen' | 'highlighter' | 'line' | 'lasso'
+  points: Point[]
+  stroke: PdfAnnotation
+  snapshot: HTMLCanvasElement
+  erasedIds: Set<string>
+  candidates: { id: string; points: Point[]; width: number }[]
+}
+let gesture: Gesture | null = null
 
 watch(() => props.scale, (s) => resizeCanvases(s))
 
 function pageSlotStyle(pageNum: number) {
-  const h = pageHeights.value[pageNum]
-  return h ? { minHeight: `${h}px` } : undefined
+  return {
+    top: `${40 + offsets.value[pageNum - 1] * ratio.value}px`,
+    width: `${(pageWidths.value[pageNum] || pageWidths.value[1] || 1200) * ratio.value}px`,
+    height: `${(pageHeights.value[pageNum] || 1600) * ratio.value}px`,
+  }
 }
 
 function setCanvasRef(pageNum: number, el: any) {
   if (!el) {
+    const canvas = canvasRefs.get(pageNum)
+    if (canvas) { canvas.width = 0; canvas.height = 0 }
+    const task = renderTasks.get(pageNum)
+    task?.cancel()
+    if (!task) loadedPages.get(pageNum)?.cleanup()
+    loadedPages.delete(pageNum)
+    renderTasks.delete(pageNum)
+    pendingRenders.delete(pageNum)
+    renderedPages.delete(pageNum)
     canvasRefs.delete(pageNum)
     return
   }
@@ -108,6 +136,9 @@ function setCanvasRef(pageNum: number, el: any) {
 
 function setAnnotationCanvasRef(pageNum: number, el: any) {
   if (!el) {
+    const canvas = annotationCanvasRefs.get(pageNum)
+    if (gesture?.canvas === canvas) finishGesture()
+    if (canvas) { canvas.width = 0; canvas.height = 0 }
     annotationCanvasRefs.delete(pageNum)
     return
   }
@@ -115,15 +146,23 @@ function setAnnotationCanvasRef(pageNum: number, el: any) {
 
   const pdfCanvas = canvasRefs.get(pageNum)
   if (pdfCanvas && pdfCanvas.width) {
-    el.width = pdfCanvas.width
-    el.height = pdfCanvas.height
-    el.style.width = pdfCanvas.style.width
-    el.style.height = pdfCanvas.style.height
+    sizeAnnotationCanvas(pageNum, el)
   }
 
   if (pdfDoc && renderedPages.has(pageNum) && props.annotations?.length) {
     renderAnnotations(pageNum)
   }
+}
+
+function sizeAnnotationCanvas(pageNum: number, canvas: HTMLCanvasElement) {
+  const pageWidth = pageWidths.value[pageNum] || pageWidths.value[1] || 1200
+  const pageHeight = pageHeights.value[pageNum] || 1600
+  // Stable coordinates, with the same bitmap budget as the PDF page.
+  const budget = Math.min(1, Math.sqrt(4000000 / (pageWidth * pageHeight)))
+  const width = Math.max(1, Math.floor(pageWidth * budget))
+  const height = Math.max(1, Math.floor(pageHeight * budget))
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
 }
 
 /** 根据滚动位置算出可见页区间（含缓冲） */
@@ -133,35 +172,11 @@ function getVisibleRange(): [number, number] {
   const n = totalPages.value
   if (!wrapper || !pagesEl || n === 0) return [1, Math.min(2, n || 1)]
 
-  const wrappers = pagesEl.querySelectorAll('.pdf-page-wrapper')
-  if (!wrappers.length) return [1, Math.min(2, n)]
-
-  const wrapRect = wrapper.getBoundingClientRect()
-  const pad = 80
-  let first = 1
-  let last = n
-  let found = false
-
-  for (let i = 0; i < wrappers.length; i++) {
-    const el = wrappers[i] as HTMLElement
-    const r = el.getBoundingClientRect()
-    const page = i + 1
-    if (r.bottom >= wrapRect.top - pad && r.top <= wrapRect.bottom + pad) {
-      if (!found) {
-        first = page
-        found = true
-      }
-      last = page
-    } else if (found && r.top > wrapRect.bottom + pad) {
-      break
-    }
-  }
-
-  if (!found) {
-    const ratio = wrapper.scrollHeight > 0 ? wrapper.scrollTop / wrapper.scrollHeight : 0
-    first = Math.max(1, Math.floor(ratio * n) + 1)
-    last = first
-  }
+  const scroller = getProgressScroller() || wrapper
+  const wrapRect = scroller.getBoundingClientRect()
+  const top = pagesEl.getBoundingClientRect().top + 40
+  const first = pageAtOffset(offsets.value, Math.max(0, (wrapRect.top - top - 80) / ratio.value))
+  const last = pageAtOffset(offsets.value, Math.max(0, (wrapRect.bottom - top + 80) / ratio.value))
 
   return [
     Math.max(1, first - LAZY_BUFFER),
@@ -172,14 +187,15 @@ function getVisibleRange(): [number, number] {
 function checkVisiblePages() {
   if (!pdfDoc || loading.value) return
   const [from, to] = getVisibleRange()
-  for (let p = from; p <= to; p++) {
-    if (!renderedPages.has(p) && canvasRefs.has(p)) {
-      void renderPage(p)
-    }
-  }
+  const pages = Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i)
+  if (pages.join(',') !== visiblePages.value.join(',')) visiblePages.value = pages
+  void nextTick(() => {
+    for (const p of visiblePages.value) if (!renderedPages.has(p) && canvasRefs.has(p)) void renderPage(p)
+  })
 }
 
 function onScroll() {
+  finishGesture()
   emit('position-change')
   if (scrollRafId) return
   scrollRafId = requestAnimationFrame(() => {
@@ -199,6 +215,7 @@ async function ensurePageMetrics() {
       if (next[i] == null) next[i] = vp.height
     }
     pageHeights.value = next
+    pageWidths.value = { 1: vp.width }
   } catch {
     /* ignore */
   }
@@ -215,21 +232,27 @@ async function renderPage(pageNum: number) {
   const isCurrent = () => pdfDoc === doc && canvasRefs.get(pageNum) === canvas
     && pendingRenders.get(pageNum) === request
   let task: any = null
+  let page: any = null
 
   try {
-    const page = await doc.getPage(pageNum)
+    page = await doc.getPage(pageNum)
     if (!isCurrent()) return
-    const dpr = Number(window.devicePixelRatio || 1)
+    loadedPages.set(pageNum, page)
     const renderViewport = page.getViewport({ scale: BASE_RENDER_SCALE })
+    // Bound the bitmap budget even on high-DPI displays and oversized pages.
+    const dpr = Math.min(Number(window.devicePixelRatio || 1), 2, Math.sqrt(4000000 / (renderViewport.width * renderViewport.height)))
 
     if (pageHeights.value[pageNum] !== renderViewport.height) {
+      const scroller = getProgressScroller()
+      const aboveViewport = scroller && canvas.parentElement!.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top
+      const delta = (renderViewport.height - (pageHeights.value[pageNum] || 1600)) * ratio.value
       pageHeights.value = { ...pageHeights.value, [pageNum]: renderViewport.height }
+      if (aboveViewport) void nextTick(() => { if (pdfDoc === doc) scroller.scrollTop += delta })
     }
+    if (pageWidths.value[pageNum] !== renderViewport.width) pageWidths.value = { ...pageWidths.value, [pageNum]: renderViewport.width }
 
     canvas.width = Math.floor(renderViewport.width * dpr)
     canvas.height = Math.floor(renderViewport.height * dpr)
-    canvas.style.width = `${renderViewport.width}px`
-    canvas.style.height = `${renderViewport.height}px`
 
     const ctx = canvas.getContext('2d')!
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -242,58 +265,41 @@ async function renderPage(pageNum: number) {
 
     const annotationCanvas = annotationCanvasRefs.get(pageNum)
     if (annotationCanvas) {
-      annotationCanvas.width = canvas.width
-      annotationCanvas.height = canvas.height
-      annotationCanvas.style.width = canvas.style.width
-      annotationCanvas.style.height = canvas.style.height
+      sizeAnnotationCanvas(pageNum, annotationCanvas)
     }
 
     if (props.annotations?.length) {
       renderAnnotations(pageNum)
     }
 
-    // 首次渲染后刷新缩放高度基线
-    if (basePagesHeight === 0) {
-      resizeCanvases(props.scale)
-    }
   } catch (e: any) {
     if (isCurrent() && e?.name !== 'RenderingCancelledException') {
       console.warn('Render error:', e?.message || e)
     }
   } finally {
+    if (!isCurrent()) page?.cleanup()
     if (pendingRenders.get(pageNum) === request) pendingRenders.delete(pageNum)
     if (task && renderTasks.get(pageNum) === task) renderTasks.delete(pageNum)
   }
 }
 
-// 缩放：使用 CSS transform（纯 GPU 合成，不触发 layout/paint）
-let basePagesHeight = 0
+// Scale layout without allocating new bitmaps; coordinates follow canvas bounds.
 let resizeRafId = 0
 let pendingScale = 0
 
 function resizeCanvases(scale: number) {
+  finishGesture()
   pendingScale = scale
   if (resizeRafId) return
   resizeRafId = requestAnimationFrame(() => {
     resizeRafId = 0
-    const r = pendingScale / BASE_RENDER_SCALE
-    const pagesEl = pagesElRef.value
-    if (!pagesEl) return
-
-    if (basePagesHeight === 0) {
-      pagesEl.style.transform = ''
-      pagesEl.style.height = ''
-      basePagesHeight = pagesEl.offsetHeight
-    }
-
-    pagesEl.style.transform = `scale(${r})`
-    pagesEl.style.transformOrigin = 'top center'
-
-    if (basePagesHeight > 0) {
-      pagesEl.style.height = `${basePagesHeight * r}px`
-    }
-
-    checkVisiblePages()
+    const scroller = getProgressScroller()
+    const position = scroller ? scroller.scrollTop / ratio.value : 0
+    layoutScale.value = pendingScale
+    void nextTick(() => {
+      if (scroller) scroller.scrollTop = position * ratio.value
+      checkVisiblePages()
+    })
   })
 }
 
@@ -314,6 +320,7 @@ function cancelAllRenders() {
 }
 
 function destroyPdf() {
+  cancelGesture()
   cancelAllRenders()
   if (pdfDoc) {
     try { pdfDoc.destroy() } catch { /* ignore */ }
@@ -322,304 +329,210 @@ function destroyPdf() {
   canvasRefs.clear()
   annotationCanvasRefs.clear()
   renderedPages.clear()
+  loadedPages.clear()
   pageHeights.value = {}
-  basePagesHeight = 0
+  pageWidths.value = {}
+  visiblePages.value = []
 }
 
-/**
- * 渲染单个标注（canvas 内部坐标系）
- */
+/** Render a stroke with its original surface coordinates. */
 function renderAnnotation(ctx: CanvasRenderingContext2D, annotation: PdfAnnotation) {
-  if (!annotation.points || annotation.points.length === 0) return
-  
-  ctx.beginPath()
+  const points = annotation.points
+  if (!points?.length) return
+  const { scaleX, scaleY } = annotationScale(annotation, ctx.canvas)
+  ctx.save()
+  ctx.scale(scaleX, scaleY)
   ctx.strokeStyle = annotation.color
+  ctx.fillStyle = annotation.color
   ctx.lineWidth = annotation.width
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  
-  // 荧光笔模式：半透明效果
-  if (annotation.type === 'highlighter') {
-    ctx.globalAlpha = 0.3
-  } else if (annotation.opacity !== undefined) {
-    ctx.globalAlpha = annotation.opacity
+  ctx.globalAlpha = annotation.opacity ?? (annotation.type === 'highlighter' ? 0.3 : 1)
+  ctx.beginPath()
+  if (points.length === 1) {
+    ctx.arc(points[0].x, points[0].y, annotation.width / 2, 0, Math.PI * 2)
+    ctx.fill()
+  } else {
+    ctx.moveTo(points[0].x, points[0].y)
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y)
+    ctx.stroke()
   }
-  
-  const points = annotation.points
-  ctx.moveTo(points[0].x, points[0].y)
-  
-  for (let i = 1; i < points.length; i++) {
-    ctx.lineTo(points[i].x, points[i].y)
+  ctx.restore()
+}
+
+function annotationScale(annotation: PdfAnnotation, canvas: HTMLCanvasElement) {
+  return {
+    scaleX: canvas.width / (annotation.coordinateWidth || (pageWidths.value[annotation.page] || 1200) * legacyDpr),
+    scaleY: canvas.height / (annotation.coordinateHeight || (pageHeights.value[annotation.page] || 1600) * legacyDpr),
   }
-  
-  ctx.stroke()
-  ctx.globalAlpha = 1.0
 }
 
 function renderAnnotations(pageNum: number, excludeIds?: Set<string>) {
   const canvas = annotationCanvasRefs.get(pageNum)
   if (!canvas || !pdfDoc) return
-  
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-  
-  let pageAnnotations = (props.annotations || []).filter(a => a.page === pageNum)
-  if (excludeIds && excludeIds.size > 0) {
-    pageAnnotations = pageAnnotations.filter(a => !excludeIds.has(a.id))
+  for (const annotation of props.annotations || []) {
+    if (annotation.page === pageNum && !excludeIds?.has(annotation.id)) renderAnnotation(ctx, annotation)
   }
-  
-  pageAnnotations.forEach(annotation => {
-    renderAnnotation(ctx, annotation)
+}
+
+function getCanvasPoint(canvas: HTMLCanvasElement, event: PointerEvent): Point {
+  // Scrolling and layout changes can move a canvas during a gesture.
+  const rect = canvas.getBoundingClientRect()
+  return {
+    x: Math.max(0, Math.min(canvas.width, (event.clientX - rect.left) * canvas.width / rect.width)),
+    y: Math.max(0, Math.min(canvas.height, (event.clientY - rect.top) * canvas.height / rect.height)),
+  }
+}
+
+function eraseSweep(g: Gesture, start: Point, end: Point) {
+  // A 20 CSS px diameter keeps the hit area aligned with the visible eraser.
+  const radius = 10 * g.canvas.width / g.canvas.getBoundingClientRect().width
+  for (const annotation of g.candidates) {
+    if (!g.erasedIds.has(annotation.id) && strokeHitsSweep(annotation.points, start, end, radius + annotation.width / 2)) {
+      g.erasedIds.add(annotation.id)
+    }
+  }
+}
+
+let drawingRafId = 0
+function renderGesture() {
+  const g = gesture
+  if (!g) return
+  const ctx = g.canvas.getContext('2d')
+  if (!ctx) return
+  if (g.tool === 'line') {
+    renderAnnotations(g.page, g.erasedIds)
+    return
+  }
+  ctx.clearRect(0, 0, g.canvas.width, g.canvas.height)
+  ctx.drawImage(g.snapshot, 0, 0)
+  if (g.tool !== 'lasso') {
+    // One translucent path avoids dark seams between highlighter segments.
+    renderAnnotation(ctx, { ...g.stroke, points: g.points })
+    return
+  }
+  ctx.save()
+  ctx.beginPath()
+  ctx.fillStyle = 'rgba(255, 100, 100, 0.15)'
+  ctx.strokeStyle = 'rgba(255, 50, 50, 0.8)'
+  ctx.lineWidth = 2
+  ctx.setLineDash([8, 4])
+  ctx.moveTo(g.points[0].x, g.points[0].y)
+  for (const point of g.points.slice(1)) ctx.lineTo(point.x, point.y)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+  ctx.restore()
+}
+
+function scheduleGestureRender() {
+  if (drawingRafId) return
+  drawingRafId = requestAnimationFrame(() => {
+    drawingRafId = 0
+    renderGesture()
   })
 }
 
-/**
- * 获取鼠标在 Canvas 中的坐标（canvas 内部坐标系）
- */
-function getCanvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): Point {
-  const rect = cachedRect || canvas.getBoundingClientRect()
-  return {
-    x: (event.clientX - rect.left) * (canvas.width / rect.width),
-    y: (event.clientY - rect.top) * (canvas.height / rect.height)
-  }
-}
-
-function pointInPolygon(point: Point, polygon: Point[]): boolean {
-  let inside = false
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const yi = polygon[i].y, yj = polygon[j].y
-    const xi = polygon[i].x, xj = polygon[j].x
-    if ((yi > point.y) !== (yj > point.y) &&
-        point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi) {
-      inside = !inside
-    }
-  }
-  return inside
-}
-
-function pointToSegmentDistSq(p: Point, a: Point, b: Point): number {
-  const dx = b.x - a.x
-  const dy = b.y - a.y
-  const lenSq = dx * dx + dy * dy
-  if (lenSq === 0) {
-    return (p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y)
-  }
-  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq
-  t = Math.max(0, Math.min(1, t))
-  const px = a.x + t * dx
-  const py = a.y + t * dy
-  return (p.x - px) * (p.x - px) + (p.y - py) * (p.y - py)
-}
-
-function checkEraseHit(pageNum: number, point: Point) {
-  const HIT_RADIUS_SQ = 30 * 30
-  const pageAnnots = (props.annotations || []).filter(a => a.page === pageNum)
-  for (const annot of pageAnnots) {
-    if (erasedIds.value.has(annot.id)) continue
-    if (!annot.points || annot.points.length === 0) continue
-    const pts = annot.points
-
-    let hit = false
-    for (let i = 0; i < pts.length; i++) {
-      if (i < pts.length - 1) {
-        const distSq = pointToSegmentDistSq(point, pts[i], pts[i + 1])
-        if (distSq < HIT_RADIUS_SQ) { hit = true; break }
-      } else {
-        const dx = point.x - pts[i].x
-        const dy = point.y - pts[i].y
-        if (dx * dx + dy * dy < HIT_RADIUS_SQ) { hit = true; break }
-      }
-    }
-
-    if (hit) {
-      erasedIds.value.add(annot.id)
-      emit('erase-annotation', annot.id)
-    }
-  }
-}
-
-function handleAnnotationStart(event: MouseEvent) {
-  if (!props.annotationMode) return
+function handleAnnotationStart(event: PointerEvent) {
+  if (!props.annotationMode || gesture || event.button !== 0 || event.isPrimary === false) return
   const canvas = event.currentTarget as HTMLCanvasElement
-  const pageNum = parseInt(canvas.dataset.page || '0')
-  // 缓存 rect，避免每次 mousemove 都触发 getBoundingClientRect（强制布局）
-  cachedRect = canvas.getBoundingClientRect()
+  const page = Number(canvas.dataset.page)
+  if (!renderedPages.has(page) || !canvas.width || !canvas.height) return
+  event.preventDefault()
   const point = getCanvasPoint(canvas, event)
-
-  if (props.eraserMode === 'lasso') {
-    isErasing.value = true
-    eraserPageNum.value = pageNum
-    eraserPoints = [point]
-    // 快照当前标注层，lasso 预览时用 drawImage 还原，避免逐帧重绘所有标注
-    lassoSnapshot = document.createElement('canvas')
-    lassoSnapshot.width = canvas.width
-    lassoSnapshot.height = canvas.height
-    lassoSnapshot.getContext('2d')!.drawImage(canvas, 0, 0)
-    return
-  }
-
-  if (props.eraserMode === 'line') {
-    isErasing.value = true
-    eraserPageNum.value = pageNum
-    erasedIds.value = new Set()
-    checkEraseHit(pageNum, point)
-    return
-  }
-
-  currentPageNum.value = pageNum
-  isDrawing.value = true
-  currentPoints = [point]
-}
-
-function handleAnnotationMove(event: MouseEvent) {
-  if (!props.annotationMode) return
-  const canvas = event.currentTarget as HTMLCanvasElement
-  const pageNum = parseInt(canvas.dataset.page || '0')
-  const point = getCanvasPoint(canvas, event)
-  
-  if (props.eraserMode === 'lasso' && isErasing.value) {
-    eraserPoints.push(point)
-    const ctx = canvas.getContext('2d')!
-    // 用快照还原标注层，O(1) drawImage 替代逐标注重绘
-    if (lassoSnapshot) ctx.drawImage(lassoSnapshot, 0, 0)
-    else ctx.clearRect(0, 0, canvas.width, canvas.height)
-
-    if (eraserPoints.length > 1) {
-      ctx.beginPath()
-      ctx.fillStyle = 'rgba(255, 100, 100, 0.15)'
-      ctx.strokeStyle = 'rgba(255, 50, 50, 0.8)'
-      ctx.lineWidth = 2
-      ctx.setLineDash([8, 4])
-
-      ctx.moveTo(eraserPoints[0].x, eraserPoints[0].y)
-      for (let i = 1; i < eraserPoints.length; i++) {
-        ctx.lineTo(eraserPoints[i].x, eraserPoints[i].y)
-      }
-      ctx.closePath()
-      ctx.fill()
-      ctx.stroke()
-      ctx.setLineDash([])
-    }
-    return
-  }
-
-  if (props.eraserMode === 'line' && isErasing.value) {
-    checkEraseHit(pageNum, point)
-    return
-  }
-
-  if (!isDrawing.value) return
-
-  currentPoints.push(point)
-  const ctx = canvas.getContext('2d')!
-
-  // 增量绘制：只画上一帧到当前点的线段，不清空、不重绘已有标注
-  // 已有标注在交互开始前已渲染在画布上，新增笔画直接叠加
-  if (props.highlighterMode) {
-    ctx.globalAlpha = 0.3
-    ctx.strokeStyle = props.penColor || '#ffff00'
-    ctx.lineWidth = props.highlighterWidth || 20
-  } else {
-    ctx.globalAlpha = 1.0
-    ctx.strokeStyle = props.penColor || '#ff0000'
-    ctx.lineWidth = props.penWidth || 2
-  }
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-
-  const pts = currentPoints
-  const n = pts.length
-  if (n >= 2) {
-    ctx.beginPath()
-    ctx.moveTo(pts[n - 2].x, pts[n - 2].y)
-    ctx.lineTo(pts[n - 1].x, pts[n - 1].y)
-    ctx.stroke()
-    ctx.globalAlpha = 1.0
-  }
-}
-
-function handleAnnotationUp(_event: MouseEvent) {
-  if (!props.annotationMode) return
-
-  if (props.eraserMode === 'lasso' && isErasing.value) {
-    isErasing.value = false
-    cachedRect = null
-    lassoSnapshot = null
-    const polygon = [...eraserPoints]
-    eraserPoints = []
-
-    if (polygon.length > 2) {
-      const toErase: string[] = []
-      const pageAnnots = (props.annotations || []).filter(a => a.page === eraserPageNum.value)
-      for (const annot of pageAnnots) {
-        if (!annot.points || annot.points.length === 0) continue
-        for (const p of annot.points) {
-          if (pointInPolygon(p, polygon)) {
-            toErase.push(annot.id)
-            break
-          }
-        }
-      }
-      for (const id of toErase) {
-        emit('erase-annotation', id)
-      }
-    }
-    renderAnnotations(eraserPageNum.value)
-    return
-  }
-
-  if (props.eraserMode === 'line' && isErasing.value) {
-    isErasing.value = false
-    cachedRect = null
-    erasedIds.value = new Set()
-    renderAnnotations(eraserPageNum.value)
-    return
-  }
-
-  if (!isDrawing.value) return
-
-  isDrawing.value = false
-  cachedRect = null
-
-  if (currentPoints.length > 1) {
-    const annotationType = props.highlighterMode ? 'highlighter' : 'pen'
-    const annotationWidth = props.highlighterMode ? (props.highlighterWidth || 20) : (props.penWidth || 2)
-
-    emit('annotations-change', [{
-      id: '',
-      page: currentPageNum.value,
-      type: annotationType,
+  const tool = props.eraserMode === 'line' || props.eraserMode === 'lasso'
+    ? props.eraserMode : props.highlighterMode ? 'highlighter' : 'pen'
+  const snapshot = document.createElement('canvas')
+  snapshot.width = canvas.width
+  snapshot.height = canvas.height
+  snapshot.getContext('2d')!.drawImage(canvas, 0, 0)
+  const coordinateScale = canvas.width / (pageWidths.value[page] || 1200)
+  gesture = {
+    pointerId: event.pointerId, canvas, page, tool, points: [point], snapshot, erasedIds: new Set(),
+    stroke: {
+      id: '', page, type: tool === 'highlighter' ? 'highlighter' : 'pen',
       color: props.penColor || '#ff0000',
-      width: annotationWidth,
-      points: currentPoints,
-      createdAt: Date.now()
-    }])
-    // 笔画已在绘制过程中增量渲染到画布上；最终一致状态由 annotations 深度监听统一重绘，无需 setTimeout 重画
+      width: (tool === 'highlighter' ? props.highlighterWidth || 20 : props.penWidth || 2) * coordinateScale,
+      coordinateWidth: canvas.width, coordinateHeight: canvas.height, createdAt: Date.now(),
+    },
+    candidates: (tool === 'line' || tool === 'lasso' ? props.annotations || [] : []).filter(a => a.page === page).map(a => {
+      const { scaleX, scaleY } = annotationScale(a, canvas)
+      return { id: a.id, points: (a.points || []).map(p => ({ x: p.x * scaleX, y: p.y * scaleY })), width: a.width * scaleX }
+    }),
   }
-
-  currentPoints = []
+  // Capture also routes release events that happen outside the page.
+  try { canvas.setPointerCapture(event.pointerId) } catch { /* Synthetic events have no active pointer. */ }
+  if (tool === 'line') eraseSweep(gesture, point, point)
+  renderGesture()
 }
 
-function handleAnnotationLeave(_event: MouseEvent) {
-  cachedRect = null
-  lassoSnapshot = null
-  if (props.eraserMode === 'lasso' && isErasing.value) {
-    isErasing.value = false
-    eraserPoints = []
-    renderAnnotations(eraserPageNum.value)
-    return
-  }
-  if (props.eraserMode === 'line' && isErasing.value) {
-    isErasing.value = false
-    erasedIds.value = new Set()
-    renderAnnotations(eraserPageNum.value)
-    return
-  }
-  if (isDrawing.value) {
-    isDrawing.value = false
-    currentPoints = []
-  }
+function appendGesturePoint(event: PointerEvent) {
+  const g = gesture
+  if (!g) return
+  const point = getCanvasPoint(g.canvas, event)
+  const previous = g.points[g.points.length - 1]
+  if (point.x === previous.x && point.y === previous.y) return
+  if (g.tool === 'line') eraseSweep(g, previous, point)
+  g.points.push(point)
 }
+
+function handleAnnotationMove(event: PointerEvent) {
+  if (!gesture || event.pointerId !== gesture.pointerId) return
+  let samples: PointerEvent[] = []
+  try { samples = event.getCoalescedEvents?.() || [] } catch { /* Some browsers and input devices do not support coalesced events. */ }
+  const matching = samples.filter(sample => sample.pointerId === gesture?.pointerId)
+  for (const sample of matching) appendGesturePoint(sample)
+  if (!matching.length || matching.at(-1)?.clientX !== event.clientX || matching.at(-1)?.clientY !== event.clientY) {
+    appendGesturePoint(event)
+  }
+  scheduleGestureRender()
+}
+
+function handleAnnotationContextMenu(event: MouseEvent) {
+  if (props.annotationMode) event.preventDefault()
+}
+
+function handleAnnotationUp(event: PointerEvent) {
+  if (!gesture || event.pointerId !== gesture.pointerId) return
+  appendGesturePoint(event)
+  finishGesture()
+}
+
+function finishGesture(commit = true) {
+  const g = gesture
+  if (!g) return
+  gesture = null
+  if (drawingRafId) { cancelAnimationFrame(drawingRafId); drawingRafId = 0 }
+  try {
+    if (g.canvas.hasPointerCapture(g.pointerId)) g.canvas.releasePointerCapture(g.pointerId)
+  } catch { /* Page may have been disposed. */ }
+  // Restore persisted ink before emitting the final change.
+  renderAnnotations(g.page)
+  if (commit) {
+    if (g.tool === 'lasso') {
+      for (const annotation of g.candidates) {
+        if (strokeIntersectsPolygon(annotation.points, g.points)) g.erasedIds.add(annotation.id)
+      }
+    }
+    if (g.tool === 'line' || g.tool === 'lasso') {
+      if (g.erasedIds.size) emit('erase-annotations', [...g.erasedIds])
+    } else {
+      renderAnnotation(g.canvas.getContext('2d')!, { ...g.stroke, points: g.points })
+      emit('annotations-change', [{ ...g.stroke, points: g.points }])
+    }
+  }
+  g.snapshot.width = 0
+  g.snapshot.height = 0
+}
+
+function cancelGesture(event?: Event) {
+  if (event instanceof PointerEvent && event.pointerId !== gesture?.pointerId) return
+  finishGesture(false)
+}
+watch(() => [props.annotationMode, props.eraserMode, props.highlighterMode, props.penColor, props.penWidth, props.highlighterWidth], () => finishGesture())
 
 let pdfLoadGeneration = 0
 async function loadPDF() {
@@ -639,7 +552,6 @@ async function loadPDF() {
     if (generation !== pdfLoadGeneration) { await doc.destroy(); return }
     pdfDoc = doc
     totalPages.value = doc.numPages
-    basePagesHeight = 0
     loading.value = false
 
     await ensurePageMetrics()
@@ -663,23 +575,44 @@ watch(() => props.annotations, (newAnnots) => {
   for (const pageNum of renderedPages) {
     renderAnnotations(pageNum)
   }
+  if (gesture) {
+    const ctx = gesture.snapshot.getContext('2d')!
+    ctx.clearRect(0, 0, gesture.snapshot.width, gesture.snapshot.height)
+    ctx.drawImage(gesture.canvas, 0, 0)
+    renderGesture()
+  }
 }, { deep: true })
 
+window.addEventListener('blur', cancelGesture)
+
 function scrollToPage(pageNum: number) {
-  const pagesContainer = pagesElRef.value
-  if (!pagesContainer) return
-
-  const pageWrappers = pagesContainer.querySelectorAll('.pdf-page-wrapper')
-  const pageEl = pageWrappers[pageNum - 1] as HTMLElement | undefined
-
-  if (pageEl) {
-    pageEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    // 跳转后立即补渲目标页附近
-    void nextTick(() => checkVisiblePages())
-  }
+  const scroller = getProgressScroller()
+  const pages = pagesElRef.value
+  if (!scroller || !pages) return
+  const page = Math.max(1, Math.min(totalPages.value, pageNum))
+  scroller.scrollTop += pages.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 40 + offsets.value[page - 1] * ratio.value
+  checkVisiblePages()
 }
 
+let outerScroller: HTMLElement | null = null
+let sizeObserver: ResizeObserver | null = null
+watch(pagesWrapperRef, wrapper => {
+  outerScroller?.removeEventListener('scroll', onScroll)
+  sizeObserver?.disconnect()
+  outerScroller = wrapper?.closest<HTMLElement>('.reader-main') ?? null
+  outerScroller?.addEventListener('scroll', onScroll, { passive: true })
+  if (wrapper) {
+    sizeObserver = new ResizeObserver(() => checkVisiblePages())
+    sizeObserver.observe(wrapper)
+  }
+  if (!wrapper) sizeObserver = null
+})
+
 onBeforeUnmount(() => {
+  window.removeEventListener('blur', cancelGesture)
+  finishGesture()
+  outerScroller?.removeEventListener('scroll', onScroll)
+  sizeObserver?.disconnect()
   pdfLoadGeneration++
   destroyPdf()
 })
@@ -706,7 +639,8 @@ defineExpose({
   scrollToPage,
   resizeCanvases,
   getProgressFraction,
-  restoreProgress
+  restoreProgress,
+  finishDrawing: () => finishGesture(),
 })
 </script>
 
@@ -716,6 +650,7 @@ defineExpose({
   height: 100%;
   position: relative;
 }
+.pdf-document { height: 100%; }
 
 .loading, .error {
   display: flex;
@@ -735,6 +670,7 @@ defineExpose({
   height: 100%;
   box-sizing: border-box;
   overflow: hidden auto;
+  overflow-anchor: none;
 }
 
 .pdf-pages-wrapper::-webkit-scrollbar {
@@ -749,16 +685,14 @@ defineExpose({
 }
 
 .pdf-pages {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 24px;
-  padding: 40px 20px;
-  will-change: transform;
+  position: relative;
+  width: 100%;
 }
 
 .pdf-page-wrapper {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.12);
   background: white;
   border-radius: 4px;
@@ -767,9 +701,13 @@ defineExpose({
 
 .pdf-page {
   display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .annotation-overlay {
+  touch-action: none;
+  user-select: none;
   position: absolute;
   top: 0;
   left: 0;

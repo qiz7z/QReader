@@ -1,49 +1,23 @@
 <template>
-  <div class="library-view qr-starfield" :class="`theme-${readerStore.theme}`">
-    <header class="library-header">
-      <div class="header-left">
-        <button class="home-btn" @click="goHome" title="返回首页">
-          <svg class="home-icon" viewBox="0 0 24 24" fill="none">
-            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M9 22V12h6v10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span class="home-text">首頁</span>
-        </button>
-        <div class="brand">
-          <div class="logo-wrapper">
-            <img src="/qreader-icon-transparent.png" alt="QReader" class="logo-image" />
-          </div>
-          <div class="brand-text">
-            <h1 class="brand-title">
-              <span class="brand-title-text">QReader</span>
-              <span class="brand-title-glow"></span>
-            </h1>
-            <p class="brand-subtitle">我的书库</p>
-          </div>
-        </div>
-        <SearchBar v-model="searchQuery" @update:modelValue="handleSearch" />
+  <div class="library-view workspace-page">
+    <WorkspaceHeader />
+    <section class="library-heading workspace-content" aria-labelledby="library-title">
+      <div>
+        <p class="workspace-eyebrow">PERSONAL LIBRARY</p>
+        <h1 id="library-title">{{ t('我的书库') }}</h1>
+        <p class="library-intro">{{ t('好书在此，随时继续。') }}</p>
       </div>
       <div class="header-stats">
-        <div class="stat-item">
-          <span class="stat-label">总阅读时长</span>
-          <span class="stat-value">{{ formatReadingTime(totalReadingTime) }}</span>
-        </div>
+        <div class="stat-item"><span class="stat-value">{{ libraryStore.books.length }}</span><span class="stat-label">{{ t('本藏书') }}</span></div>
+        <div class="stat-item"><span class="stat-value time-value">{{ formatReadingTime(totalReadingTime) }}</span><span class="stat-label">{{ t('累计阅读') }}</span></div>
       </div>
       <div class="header-actions">
-        <button class="import-btn" @click="triggerImport" title="导入书籍">
-          <svg viewBox="0 0 24 24" fill="none" width="18" height="18">
-            <path d="M12 3v12m0-12 4 4m-4-4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M5 14v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-        </button>
-        <button class="clear-all-btn" @click="handleClearAll" title="清除所有数据">
-          <svg viewBox="0 0 24 24" fill="none" width="18" height="18">
-            <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M10 11v6M14 11v6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-          </svg>
+        <button class="workspace-action import-btn" @click="triggerImport" :title="t('导入书籍')">
+          <svg viewBox="0 0 24 24" fill="none" width="18" height="18" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M4 17v3h16v-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          {{ t('导入书籍') }}
         </button>
       </div>
-    </header>
+    </section>
     <input
       ref="fileInputRef"
       type="file"
@@ -52,9 +26,27 @@
       hidden
       @change="handleFileSelect"
     />
-    <main class="library-content">
+    <main class="library-content workspace-content" :aria-busy="isLoading">
+      <div class="library-toolbar">
+        <div class="library-toolbar-copy">
+          <span class="library-section-label">{{ t('全部书籍') }}</span>
+          <div class="library-feedback">
+            <p v-if="libraryError" role="alert">{{ t(libraryError) }} <button @click="loadBooks()">{{ t('重试') }}</button></p>
+            <p v-else role="status">{{ isLoading ? t('正在加载书库…') : searchQuery.trim() ? t('找到 {count} 本书', { count: matchingTotal }) : t('共 {count} 本书', { count: matchingTotal }) }}</p>
+          </div>
+        </div>
+        <SearchBar v-model="searchQuery" @update:modelValue="handleSearch" />
+        <button class="clear-all-btn" @click="handleClearAll" :aria-label="t('清除所有数据')" :title="t('清除所有数据')">
+          <svg viewBox="0 0 24 24" fill="none" width="18" height="18" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 5v5m4-5v5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div v-if="!isLoading && !libraryError && !matchingTotal" class="empty-library">
+        <h2>{{ t(searchQuery.trim() ? '没有找到匹配的书籍' : '书架还空着') }}</h2>
+        <p>{{ t(searchQuery.trim() ? '试试其他书名或作者，也可以清除搜索查看全部书籍。' : '点击下方导入书籍，支持 TXT、PDF、EPUB、MOBI、DOCX 和 Markdown。') }}</p>
+        <button v-if="searchQuery.trim()" class="empty-reset" @click="searchQuery = ''; handleSearch('')">{{ t('清除搜索') }}</button>
+      </div>
       <BookGrid
-        v-if="!isLoading"
+        v-if="!isLoading || booksWithProgress.length"
         :books="filteredBooksWithProgress"
         :importing-books="importingBooks"
         :class="{ 'has-books': hasBooks }"
@@ -63,88 +55,100 @@
         @import-click="triggerImport"
         @import-drop="handleImportDrop"
       />
+      <div v-else class="library-skeleton" aria-hidden="true"><span v-for="i in 10" :key="i"></span></div>
+      <nav v-if="pageCount > 1" class="library-pagination" :aria-label="t('书库分页')">
+        <button :disabled="currentPage <= 1 || isLoading" @click="changePage(currentPage - 1)">{{ t('上一页') }}</button>
+        <span role="status">{{ t('第 {current} / {total} 页 · {count} 本', { current: currentPage, total: pageCount, count: matchingTotal }) }}</span>
+        <button :disabled="currentPage >= pageCount || isLoading" @click="changePage(currentPage + 1)">{{ t('下一页') }}</button>
+      </nav>
     </main>
 
     <!-- 清除数据弹窗 -->
     <Teleport to="body">
-      <div v-if="showClearModal" class="modal-overlay" @click.self="showClearModal = false">
+      <dialog v-if="showClearModal" ref="clearDialogRef" class="modal-overlay" aria-labelledby="clear-title" aria-describedby="clear-description" :aria-busy="isClearing" @keydown.tab="trapClearFocus" @cancel.prevent="closeClearModal" @click.self="closeClearModal">
         <div class="modal-box">
-          <h3 class="modal-title">清除数据</h3>
-          <p class="modal-desc">选择要清除的数据类型，此操作不可撤销。</p>
-          <div class="modal-options">
+          <h3 id="clear-title" class="modal-title">{{ t('清除数据') }}</h3>
+          <p id="clear-description" class="modal-desc">{{ t('选择要清除的数据类型，此操作不可撤销。') }}</p>
+          <fieldset class="modal-options" :disabled="isClearing" :aria-label="t('要清除的数据类型')">
             <label class="modal-option">
               <input type="checkbox" v-model="clearOptions.books" />
               <div class="option-content">
-                <span class="option-label">全部书籍</span>
-                <span class="option-hint">书籍文件及关联的书签、笔记和进度</span>
+                <span class="option-label">{{ t('全部书籍') }}</span>
+                <span class="option-hint">{{ t('书籍文件及关联的书签、笔记和进度') }}</span>
               </div>
             </label>
             <label class="modal-option">
               <input type="checkbox" v-model="clearOptions.bookmarks" />
               <div class="option-content">
-                <span class="option-label">书签</span>
-                <span class="option-hint">仅删除所有书签</span>
+                <span class="option-label">{{ t('书签') }}</span>
+                <span class="option-hint">{{ t('仅删除所有书签') }}</span>
               </div>
             </label>
             <label class="modal-option">
               <input type="checkbox" v-model="clearOptions.notes" />
               <div class="option-content">
-                <span class="option-label">笔记</span>
-                <span class="option-hint">仅删除所有笔记</span>
+                <span class="option-label">{{ t('笔记') }}</span>
+                <span class="option-hint">{{ t('仅删除所有笔记') }}</span>
               </div>
             </label>
             <label class="modal-option">
               <input type="checkbox" v-model="clearOptions.progress" />
               <div class="option-content">
-                <span class="option-label">阅读进度</span>
-                <span class="option-hint">仅清除所有阅读进度</span>
+                <span class="option-label">{{ t('阅读进度') }}</span>
+                <span class="option-hint">{{ t('仅清除所有阅读进度') }}</span>
               </div>
             </label>
             <label class="modal-option">
               <input type="checkbox" v-model="clearOptions.settings" />
               <div class="option-content">
-                <span class="option-label">阅读设置</span>
-                <span class="option-hint">重置字体、主题等设置</span>
+                <span class="option-label">{{ t('阅读设置') }}</span>
+                <span class="option-hint">{{ t('重置字体、主题等设置') }}</span>
               </div>
             </label>
-          </div>
+          </fieldset>
+          <p v-if="clearError" class="clear-error" role="alert">{{ clearError }}</p>
           <div class="modal-actions">
-            <button class="modal-btn cancel" @click="showClearModal = false">取消</button>
-            <button class="modal-btn confirm" :disabled="!hasClearSelection" @click="executeClear">确认清除</button>
+            <button class="modal-btn cancel" :disabled="isClearing" @click="closeClearModal">{{ t('取消') }}</button>
+            <button class="modal-btn confirm" :disabled="!hasClearSelection || isClearing" @click="executeClear">{{ isClearing ? t('正在清除…') : t('确认清除') }}</button>
           </div>
         </div>
-      </div>
+      </dialog>
     </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { useReaderStore } from '@/stores/reader'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
 import { StorageService } from '@/services/StorageService'
 import { FormatParserService } from '@/services/FormatParserService'
+import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
 import BookGrid from '@/components/BookGrid.vue'
 import SearchBar from '@/components/SearchBar.vue'
 import type { BookRecord, ProgressRecord } from '@/types'
+import { useLocale } from '@/utils/i18n'
 
 interface BookWithProgress extends BookRecord {
   progress?: ProgressRecord
 }
 
 const router = useRouter()
+const { t } = useLocale()
 const libraryStore = useLibraryStore()
-const readerStore = useReaderStore()
 
 const importingBooks = computed(() => libraryStore.importingBooks)
 const hasBooks = computed(() => libraryStore.books.length > 0)
 const isLoading = ref(true)
 const booksWithProgress = ref<BookWithProgress[]>([])
-
-const goHome = () => {
-  router.push('/')
-}
+const PAGE_SIZE = 20
+const currentPage = ref(1)
+const matchingTotal = ref(0)
+const pageCount = computed(() => Math.max(1, Math.ceil(matchingTotal.value / PAGE_SIZE)))
+const libraryError = ref('')
+let pageGeneration = 0
+let libraryDisposed = false
+let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 const searchQuery = ref('')
 const totalReadingTime = ref(0)
@@ -153,15 +157,7 @@ async function loadTotalReadingTime() {
   totalReadingTime.value = await StorageService.getTotalReadingTime()
 }
 
-const filteredBooksWithProgress = computed(() => {
-  const query = searchQuery.value.toLowerCase().trim()
-  if (!query) return booksWithProgress.value
-
-  return booksWithProgress.value.filter(book =>
-    book.title.toLowerCase().includes(query) ||
-    book.author.toLowerCase().includes(query)
-  )
-})
+const filteredBooksWithProgress = computed(() => booksWithProgress.value)
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
@@ -173,6 +169,7 @@ const handleFileSelect = (event: Event) => {
   const target = event.target as HTMLInputElement
   if (target.files) {
     importFiles(Array.from(target.files))
+    target.value = ''
   }
 }
 
@@ -199,7 +196,7 @@ async function importFiles(files: File[]) {
       libraryStore.updateImportProgress(importId, 30)
       await nextTick()
 
-      const parsedBook = await FormatParserService.parse(file)
+      const parsedBook = await FormatParserService.parse(file, arrayBuffer)
       libraryStore.updateImportProgress(importId, 65)
       await nextTick()
 
@@ -224,7 +221,7 @@ async function importFiles(files: File[]) {
       await nextTick()
 
       libraryStore.removeImportingBook(importId)
-      handleBookImported(bookRecord)
+      await handleBookImported(bookRecord)
     } catch (error) {
       libraryStore.removeImportingBook(importId)
       console.error('[Upload] Error importing file:', error)
@@ -235,28 +232,58 @@ async function importFiles(files: File[]) {
 
 const handleBookImported = async (book: BookRecord) => {
   libraryStore.addBook(book)
-  const progress = await StorageService.getProgress(book.id)
-  booksWithProgress.value.unshift({ ...book, progress })
+  await loadPage(1)
 }
 
 const handleBookClick = (bookId: string) => {
   router.push({ name: 'reader', params: { id: bookId } })
 }
 
-const handleBookDelete = (bookId: string) => {
-  libraryStore.removeBook(bookId)
-  booksWithProgress.value = booksWithProgress.value.filter(b => b.id !== bookId)
+const handleBookDelete = async (bookId: string) => {
+  try {
+    await libraryStore.removeBook(bookId)
+    await loadPage()
+  } catch { libraryError.value = '删除失败，请重试。' }
 }
 
 const handleSearch = (query: string) => {
   libraryStore.setSearchQuery(query)
+  if (searchTimer) clearTimeout(searchTimer)
+  pageGeneration++
+  searchTimer = setTimeout(() => { void loadPage(1) }, 180)
 }
 
 const handleClearAll = () => {
+  clearError.value = ''
   showClearModal.value = true
 }
 
 const showClearModal = ref(false)
+const clearDialogRef = ref<HTMLDialogElement | null>(null)
+const isClearing = ref(false)
+const clearError = ref('')
+let clearTrigger: HTMLElement | null = null
+watch(showClearModal, async open => {
+  if (open) {
+    clearTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    if (showClearModal.value) clearDialogRef.value?.showModal()
+  } else {
+    await nextTick()
+    clearTrigger?.focus()
+  }
+})
+function closeClearModal() {
+  if (!isClearing.value) showClearModal.value = false
+}
+function trapClearFocus(event: KeyboardEvent) {
+  const controls = Array.from(clearDialogRef.value?.querySelectorAll<HTMLElement>('button:enabled, input:enabled') ?? [])
+    .filter(control => !control.matches(':disabled'))
+  const first = controls[0], last = controls.at(-1)
+  if (!first || !last) { event.preventDefault(); return }
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+}
 const clearOptions = reactive({
   books: false,
   bookmarks: false,
@@ -270,23 +297,27 @@ const hasClearSelection = computed(() =>
 )
 
 async function executeClear() {
-  const selectedBooks = clearOptions.books
-  if (selectedBooks) {
-    await StorageService.clearBooks()
-    libraryStore.resetBooks()
-    booksWithProgress.value = []
-  }
-  if (clearOptions.bookmarks) await StorageService.clearBookmarks()
-  if (clearOptions.notes) await StorageService.clearNotes()
-  if (clearOptions.progress) await StorageService.clearProgress()
-  if (clearOptions.settings) await StorageService.clearSettings()
+  if (isClearing.value || !hasClearSelection.value) return
+  isClearing.value = true
+  clearError.value = ''
+  try {
+    if (clearOptions.books) {
+      await StorageService.clearBooks()
+      libraryStore.resetBooks()
+      booksWithProgress.value = []
+    }
+    if (clearOptions.bookmarks) await StorageService.clearBookmarks()
+    if (clearOptions.notes) await StorageService.clearNotes()
+    if (clearOptions.progress) await StorageService.clearProgress()
+    if (clearOptions.settings) await StorageService.clearSettings()
 
-  showClearModal.value = false
-  Object.assign(clearOptions, { books: false, bookmarks: false, notes: false, progress: false, settings: false })
+    await Promise.all([loadBooks(), loadTotalReadingTime()])
+    showClearModal.value = false
+    Object.assign(clearOptions, { books: false, bookmarks: false, notes: false, progress: false, settings: false })
 
-  if (selectedBooks) {
-    await loadBooks()
-  }
+  } catch {
+    clearError.value = '清除未完成，请重试。已清除的项目不会恢复。'
+  } finally { isClearing.value = false }
 }
 
 onMounted(() => {
@@ -298,6 +329,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  libraryDisposed = true
+  pageGeneration++
+  if (searchTimer) clearTimeout(searchTimer)
   window.removeEventListener('focus', handleWindowFocus)
 })
 
@@ -307,16 +341,39 @@ async function handleWindowFocus() {
 
 async function loadBooks() {
   isLoading.value = true
-  await libraryStore.loadBooks()
+  try {
+    await libraryStore.loadBooks()
+    if (libraryDisposed) return
+    await loadPage()
+  } catch { libraryError.value = '书库暂时无法加载，请重试。'; isLoading.value = false }
+}
 
-  const allBooks = libraryStore.books
-  const progressPromises = allBooks.map(async (book) => {
-    const progress = await StorageService.getProgress(book.id)
-    return { ...book, progress } as BookWithProgress
-  })
+async function loadPage(requestedPage = currentPage.value) {
+  if (libraryDisposed) return
+  const generation = ++pageGeneration
+  isLoading.value = true
+  libraryError.value = ''
+  try {
+    const query = searchQuery.value
+    let result = await StorageService.getBooksPage((requestedPage - 1) * PAGE_SIZE, PAGE_SIZE, query, libraryStore.books)
+    if (generation !== pageGeneration) return
+    const last = Math.max(1, Math.ceil(result.total / PAGE_SIZE))
+    const resolvedPage = Math.min(requestedPage, last)
+    if (requestedPage > last) {
+      result = await StorageService.getBooksPage((last - 1) * PAGE_SIZE, PAGE_SIZE, query, libraryStore.books)
+    }
+    const books = await Promise.all(result.books.map(async book => ({ ...book, progress: await StorageService.getProgress(book.id) })))
+    if (generation !== pageGeneration) return
+    currentPage.value = resolvedPage
+    booksWithProgress.value = books
+    matchingTotal.value = result.total
+  } catch { if (generation === pageGeneration) libraryError.value = '书库暂时无法加载，请重试。' }
+  finally { if (generation === pageGeneration) isLoading.value = false }
+}
 
-  booksWithProgress.value = await Promise.all(progressPromises)
-  isLoading.value = false
+function changePage(page: number) {
+  void loadPage(page)
+  document.querySelector('.library-content')?.scrollIntoView({ block: 'start' })
 }
 
 function formatReadingTime(seconds: number): string {
@@ -329,533 +386,55 @@ function formatReadingTime(seconds: number): string {
 </script>
 
 <style scoped>
-/* ============================================
-   月光星空主题 — LibraryView
-   ============================================ */
-.library-view {
-  max-width: none;
-  min-height: 100dvh;
-  padding: 28px 40px 56px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  color: #c8d8f0;
-  position: relative;
-  font-family: 'STKaiti', '华文楷体', 'Kaiti SC', 'KaiTi', serif;
-  font-size: 15px;
-  background: rgba(14, 26, 50, 0.92);
-  background-attachment: fixed;
-  overflow-y: auto;
-}
-
-/* ============================================
-   顶部 Header
-   ============================================ */
-.library-header {
-  flex-shrink: 0;
-  max-width: 1000px;
-  margin: 0 auto 28px;
-  width: 100%;
-  box-sizing: border-box;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  padding: 24px 32px;
-  gap: 16px;
-  border-radius: 16px;
-  border: 1px solid rgba(100, 140, 200, 0.18);
-  background: rgba(14, 26, 50, 0.75);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(100, 140, 200, 0.08);
-  backdrop-filter: blur(18px) saturate(1.08);
-  -webkit-backdrop-filter: blur(18px) saturate(1.08);
-  z-index: 2;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.home-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid rgba(100, 140, 200, 0.18);
-  border-radius: 999px;
-  background: rgba(14, 26, 50, 0.75);
-  color: #c8d8f0;
-  cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  flex-shrink: 0;
-  font-size: 15px;
-  font-weight: 600;
-  font-family: inherit;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-}
-
-.home-btn:hover,
-.home-btn:focus-visible {
-  background: rgba(14, 26, 50, 0.9);
-  border-color: rgba(100, 140, 200, 0.3);
-  color: #fff;
-  transform: translateY(-1px);
-}
-
-.home-icon {
-  width: 18px;
-  height: 18px;
-  transition: all 0.25s;
-}
-
-.home-btn:hover .home-icon {
-  transform: scale(1.05);
-}
-
-/* Brand */
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.logo-wrapper {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.logo-image {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  padding: 4px;
-  background: rgba(14, 26, 50, 0.55);
-  filter: drop-shadow(0 0 10px rgba(124, 179, 245, 0.35))
-    drop-shadow(0 3px 8px rgba(0, 0, 0, 0.25));
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-}
-
-.brand-title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 700;
-  font-family: 'STLiti', '华文隶书', 'Playfair Display', 'Georgia', serif;
-  letter-spacing: 2px;
-  line-height: 1.1;
-  position: relative;
-  display: inline-block;
-}
-
-.brand-title-text {
-  background: linear-gradient(
-    105deg,
-    #90b8e0 0%,
-    #d8e8ff 18%,
-    #7cb3f5 36%,
-    #e8f0ff 50%,
-    #7cb3f5 64%,
-    #d8e8ff 82%,
-    #5e90c8 100%
-  );
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  -webkit-text-stroke: 0.5px rgba(124, 179, 245, 0.25);
-  filter:
-    drop-shadow(0 1px 0 rgba(255, 255, 255, 0.2))
-    drop-shadow(0 3px 6px rgba(0, 0, 0, 0.5))
-    drop-shadow(0 0 20px rgba(124, 179, 245, 0.45));
-  animation: shine 5s ease-in-out infinite;
-}
-
-.brand-title::before {
-  content: '\2726';
-  position: absolute;
-  top: -10px;
-  left: -18px;
-  font-size: 12px;
-  color: #7cb3f5;
-  text-shadow: 0 0 8px rgba(124, 179, 245, 0.6);
-  animation: starFloat 4s ease-in-out infinite;
-}
-
-.brand-title::after {
-  content: '\2726';
-  position: absolute;
-  bottom: -10px;
-  right: -18px;
-  font-size: 12px;
-  color: #7cb3f5;
-  text-shadow: 0 0 8px rgba(124, 179, 245, 0.6);
-  animation: starFloat 4s ease-in-out infinite reverse;
-}
-
-.brand-title-glow {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 140%;
-  height: 140%;
-  background: radial-gradient(ellipse at center, rgba(124, 179, 245, 0.2) 0%, transparent 70%);
-  pointer-events: none;
-  z-index: 0;
-  animation: glowPulse 3s ease-in-out infinite;
-}
-
-.brand-subtitle {
-  margin: 0;
-  font-size: 15px;
-  color: #8ea4c4;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-}
-
-/* Stats */
-.header-stats {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-left: auto;
-}
-
-.stat-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-height: 52px;
-  padding: 8px 16px;
-  border: 1px solid rgba(100, 140, 200, 0.18);
-  border-radius: var(--qr-radius-md);
-  background: rgba(14, 26, 50, 0.75);
-}
-
-.stat-label {
-  font-size: 13px;
-  color: #8ea4c4;
-  font-weight: 500;
-}
-
-.stat-value {
-  font-size: 16px;
-  font-weight: 700;
-  color: #c8d8f0;
-  font-family: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Actions */
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 0 1 auto;
-  justify-content: flex-end;
-}
-
-.import-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid rgba(100, 140, 200, 0.18);
-  border-radius: 999px;
-  background: rgba(14, 26, 50, 0.75);
-  color: #7cb3f5;
-  cursor: pointer;
-  transition: all 0.2s;
-  flex-shrink: 0;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-}
-
-.import-btn:hover,
-.import-btn:focus-visible {
-  background: rgba(14, 26, 50, 0.9);
-  border-color: rgba(124, 179, 245, 0.42);
-  color: #a8d0ff;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(70, 120, 200, 0.15);
-}
-
-.import-btn:active {
-  transform: scale(0.96);
-}
-
-.clear-all-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid rgba(248, 113, 113, 0.2);
-  border-radius: 999px;
-  background: rgba(14, 26, 50, 0.75);
-  color: #f87171;
-  cursor: pointer;
-  transition: all 0.2s;
-  flex-shrink: 0;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-}
-
-.clear-all-btn:hover,
-.clear-all-btn:focus-visible {
-  background: rgba(248, 113, 113, 0.15);
-  border-color: rgba(248, 113, 113, 0.35);
-  color: #fca5a5;
-  transform: translateY(-1px);
-}
-
-.clear-all-btn:active {
-  transform: scale(0.96);
-}
-
-/* ============================================
-   内容区
-   ============================================ */
-.library-content {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  gap: 24px;
-  max-width: 1000px;
-  margin: 0 auto;
-  width: 100%;
-}
-
-.empty-library {
-  padding: 52px 24px;
-  border: 1px dashed rgba(100, 140, 200, 0.2);
-  border-radius: var(--qr-radius-xl);
-  background: rgba(14, 26, 50, 0.75);
-  color: #8ea4c4;
-  font-style: normal;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-  text-align: center;
-}
-
-.empty-library h2 {
-  margin: 0 0 10px;
-  color: #c8d8f0;
-  font-size: 22px;
-}
-
-.empty-library p {
-  margin: 0;
-  line-height: 1.7;
-}
-
-/* ============================================
-   清除数据弹窗
-   ============================================ */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(0, 0, 0, 0.62);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  backdrop-filter: blur(8px);
-}
-
-.modal-box {
-  background: rgba(14, 26, 50, 0.95);
-  border: 1px solid rgba(100, 140, 200, 0.2);
-  border-radius: var(--qr-radius-xl);
-  padding: 28px;
-  width: 520px;
-  max-width: 90vw;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-  font-family: inherit;
-}
-
-.modal-title {
-  margin: 0 0 8px;
-  font-size: 22px;
-  font-weight: 700;
-  color: #c8d8f0;
-  letter-spacing: 1px;
-}
-
-.modal-desc {
-  margin: 0 0 20px;
-  font-size: 15px;
-  color: #8ea4c4;
-}
-
-.modal-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 24px;
-}
-
-.modal-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  cursor: pointer;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  transition: all 0.15s;
-}
-
-.modal-option:hover {
-  background: rgba(124, 179, 245, 0.1);
-  border-color: rgba(124, 179, 245, 0.25);
-}
-
-.modal-option input[type="checkbox"] {
-  margin-top: 2px;
-  width: 18px;
-  height: 18px;
-  accent-color: #7cb3f5;
-  flex-shrink: 0;
-}
-
-.option-content {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  align-items: baseline;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-
-.option-label {
-  font-size: 16px;
-  font-weight: 600;
-  color: #c8d8f0;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.option-hint {
-  font-size: 13px;
-  color: #8ea4c4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
-.modal-btn {
-  padding: 8px 20px;
-  min-height: 40px;
-  border-radius: 999px;
-  font-size: 15px;
-  cursor: pointer;
-  border: none;
-  transition: all 0.15s;
-}
-
-.modal-btn.cancel {
-  background: rgba(139, 115, 85, 0.1);
-  color: #8ea4c4;
-}
-
-.modal-btn.cancel:hover {
-  background: rgba(139, 115, 85, 0.18);
-}
-
-.modal-btn.confirm {
-  background: linear-gradient(135deg, #dc2626, #b91c1c);
-  color: #fff;
-  box-shadow: 0 8px 18px rgba(220, 38, 38, 0.25);
-}
-
-.modal-btn.confirm:hover {
-  background: linear-gradient(135deg, #ef4444, #dc2626);
-}
-
-.modal-btn.confirm:disabled {
-  background: linear-gradient(135deg, #d4c9a8, #c4b68e);
-  box-shadow: none;
-  cursor: not-allowed;
-  color: rgba(255, 255, 255, 0.6);
-}
-
-/* ============================================
-   动画
-   ============================================ */
-@keyframes shine {
-  0%, 100% { background-position: 0% center; }
-  50% { background-position: 100% center; }
-}
-
-@keyframes starFloat {
-  0%, 100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 0.5;
-  }
-  50% {
-    transform: scale(1.2) rotate(180deg);
-    opacity: 0.9;
-  }
-}
-
-@keyframes glowPulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 0.8; }
-}
-
-/* ============================================
-   响应式
-   ============================================ */
-@media (max-width: 860px) {
-  .library-header {
-    align-items: stretch;
-  }
-
-  .header-stats {
-    margin-left: 0;
-  }
-
-  .header-actions {
-    width: 100%;
-    justify-content: stretch;
-  }
-
-  .header-left :deep(.search-bar) {
-    flex: 1;
-    width: 100%;
-  }
-}
-
-@media (max-width: 600px) {
-  .library-view {
-    padding: 18px 14px 36px;
-  }
-
-  .library-header {
-    border-radius: var(--qr-radius-lg);
-  }
-
-  .header-left,
-  .header-actions {
-    flex-wrap: wrap;
-  }
-}
+.library-heading { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 48px; padding-block: 60px 48px; }
+.library-heading h1 { font-size: 42px; line-height: 1.2; font-weight: 550; letter-spacing: -.035em; margin: 0; }
+.library-heading .workspace-eyebrow { margin-bottom: 14px; }
+.library-intro { margin: 16px 0 0; font-size: 14px; color: var(--ws-muted); }
+.header-stats { display: flex; align-items: center; gap: 40px; }
+.stat-item { display: flex; flex-direction: column; gap: 8px; }
+.stat-value { font-family: var(--ui-font); font-size: 32px; font-weight: 400; font-variant-numeric: tabular-nums; line-height: 1.2; letter-spacing: -.04em; }
+.time-value { font-size: 24px; line-height: 1.6; }
+.stat-label { color: var(--ws-muted); font-size: 12px; }
+.header-actions { display: flex; align-items: center; gap: 12px; }
+.library-content { padding-bottom: 64px; }
+.library-toolbar { display: flex; align-items: center; gap: 20px; border-bottom: 1px solid var(--ws-border); margin-bottom: 32px; min-height: 76px; }
+.library-toolbar-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; margin-right: auto; }
+.library-section-label { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.library-feedback { color: var(--ws-muted); font-size: 12px; }
+.library-feedback p { margin: 0; }
+.library-feedback button, .empty-reset { min-height: 44px; padding: 8px 16px; color: var(--ws-text); background: var(--ws-panel); border: 1px solid var(--ws-border); border-radius: 6px; cursor: pointer; }
+.clear-all-btn { display: grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ws-muted); cursor: pointer; }
+.clear-all-btn:hover { color: #f4aaaa; border-color: #6d444b; background: #36232c; }
+.library-pagination { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 24px; padding-top: 32px; margin-top: 32px; border-top: 1px solid var(--ws-border); color: var(--ws-muted); font-size: 13px; }
+.library-pagination button { min-height: 44px; padding: 8px 20px; border: 1px solid var(--ws-border); border-radius: 6px; background: transparent; color: var(--ws-text); cursor: pointer; }
+.library-pagination button:hover:not(:disabled) { border-color: var(--ws-muted); background: var(--ws-panel); }
+.library-pagination button:disabled { opacity: .4; cursor: default; }
+.library-skeleton { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 36px; }
+.library-skeleton span { aspect-ratio: 2 / 3; background: #1b2737; border: 1px solid var(--ws-border); border-radius: 4px; }
+.empty-library { padding: 48px 32px; margin-bottom: 32px; border: 1px solid var(--ws-border); border-radius: 8px; text-align: center; background: var(--ws-panel); }
+.empty-library h2 { margin: 0 0 16px; font: 400 28px/1.4 var(--editorial-font); }
+.empty-library p { margin: 0; color: var(--ws-muted); line-height: 1.8; font-size: 14px; }
+.empty-reset { margin-top: 20px; }
+.modal-overlay { box-sizing: border-box; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 24px; border: 0; background: transparent; font-family: var(--ui-font); color: #e9edf3; }
+.modal-overlay[open] { display: flex; align-items: center; justify-content: center; }
+.modal-overlay::backdrop { background: #050b14b8; backdrop-filter: blur(5px); }
+.modal-box { box-sizing: border-box; width: 520px; max-width: 100%; max-height: 100%; overflow-y: auto; padding: 32px; border: 1px solid #394657; border-radius: 12px; background: #172231; box-shadow: 0 24px 80px #00000040; }
+.modal-title { margin: 0 0 12px; font-size: 24px; font-weight: 550; }
+.modal-desc { margin: 0 0 24px; font-size: 14px; color: #b0bac8; line-height: 1.7; }
+.modal-options { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 0 0 28px; border: 0; }
+.modal-option { display: flex; align-items: flex-start; gap: 14px; padding: 12px 10px; cursor: pointer; border-radius: 6px; }
+.modal-option:hover { background: #223144; }
+.modal-option input { margin-top: 3px; width: 18px; height: 18px; flex-shrink: 0; accent-color: #aacbed; }
+.option-content { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.option-label { font-size: 15px; font-weight: 500; }
+.option-hint { font-size: 12px; color: #a4afc0; line-height: 1.6; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 12px; }
+.modal-btn { min-height: 44px; padding: 10px 22px; font: 500 14px var(--ui-font); border: 1px solid #47566c; border-radius: 6px; cursor: pointer; }
+.modal-btn.cancel { background: transparent; color: #e9edf3; }
+.modal-btn.confirm { background: #b63737; color: white; border-color: #b63737; }
+.modal-btn:disabled { opacity: .4; cursor: default; }
+.clear-error { font-size: 13px; color: #ffb2b2; }
+@media (max-width: 1100px) { .library-heading { gap: 28px; } .header-stats { gap: 28px; } .library-skeleton { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; } }
+@media (max-width: 760px) { .library-heading { padding-block: 40px 32px; grid-template-columns: 1fr auto; gap: 24px; } .library-heading h1 { font-size: 36px; } .header-stats { grid-row: 2; grid-column: 1 / -1; gap: 40px; } .stat-item { flex-direction: row; align-items: baseline; gap: 10px; } .stat-value { font-size: 24px; } .time-value { font-size: 20px; } .header-actions { grid-row: 1; grid-column: 2; } .library-toolbar { gap: 12px; flex-wrap: wrap; padding-block: 12px; min-height: 56px; margin-bottom: 24px; } .library-toolbar-copy { flex: 1 0 calc(100% - 60px); } .library-toolbar :deep(.search-bar) { order: 3; flex: 1 1 100%; max-width: none; } .clear-all-btn { order: 2; } .library-skeleton { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; } }
+@media (max-width: 480px) { .library-heading { gap: 24px 12px; } .library-heading h1 { font-size: 32px; } .import-btn { padding: 10px 14px; gap: 7px; font-size: 13px; } .library-intro { font-size: 13px; } .library-skeleton { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; } .empty-library { padding: 32px 20px; } .empty-library h2 { font-size: 24px; } .modal-overlay { padding: 16px; } .modal-box { padding: 24px; } }
 </style>

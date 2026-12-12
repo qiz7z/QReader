@@ -21,22 +21,17 @@
       <div class="book-info">
         <h3 class="book-title" :title="book.fileName">{{ book.fileName }}</h3>
         <p class="book-meta">{{ book.format.toUpperCase() }}</p>
-        <p class="book-time">导入中 {{ Math.round(animatedProgress[book.id] ?? 0) }}%</p>
+        <p class="book-time">{{ t('导入中') }} {{ Math.round(animatedProgress[book.id] ?? 0) }}%</p>
       </div>
     </div>
     <div
       v-for="book in books"
       :key="book.id"
       class="book-card"
-      role="button"
-      tabindex="0"
-      :aria-label="`打开 ${book.title}`"
-      @click="$emit('bookClick', book.id)"
-      @keydown.enter.prevent="$emit('bookClick', book.id)"
-      @keydown.space.prevent="$emit('bookClick', book.id)"
     >
+      <button class="book-open" type="button" :aria-label="t('打开 {title}', { title: book.title })" @click="$emit('bookClick', book.id)">
       <div class="book-cover">
-        <img :src="getCoverUrl(book)" alt="封面" />
+        <img :src="getCoverUrl(book)" alt="" loading="lazy" />
         <div v-if="book.progress && book.progress.percentage > 0" class="progress-overlay">
           <div class="progress-bar-track">
             <div class="progress-bar-fill" :style="{ width: book.progress.percentage + '%' }"></div>
@@ -51,7 +46,8 @@
         <p class="book-time" v-if="book.progress?.readingTime">{{ formatReadingTime(book.progress.readingTime) }}</p>
         <p class="book-time" v-else-if="book.updatedAt">{{ formatTime(book.updatedAt) }}</p>
       </div>
-      <button class="delete-btn" aria-label="删除书籍" title="删除书籍" @click.stop="confirmDelete(book.id)">
+      </button>
+      <button class="delete-btn" :aria-label="t('删除书籍')" :title="t('删除书籍')" @click.stop="confirmDelete(book.id)">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M10 11v6M14 11v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -63,7 +59,7 @@
       :class="{ 'is-dragging': isDragging }"
       role="button"
       tabindex="0"
-      aria-label="导入新书"
+      :aria-label="t('导入新书')"
       @dragover.prevent="isDragging = true"
       @dragleave.prevent="isDragging = false"
       @drop.prevent="handleDrop"
@@ -79,8 +75,8 @@
         </div>
       </div>
       <div class="book-info import-info">
-        <h3 class="book-title">导入书籍</h3>
-        <p class="book-meta">点击或拖拽添加</p>
+        <h3 class="book-title">{{ t('导入书籍') }}</h3>
+        <p class="book-meta">{{ t('点击或拖拽添加') }}</p>
       </div>
     </div>
   </div>
@@ -89,7 +85,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { BookRecord, ProgressRecord } from '@/types'
+import { createBookCover } from '@/utils/bookCover'
 import type { ImportingBook } from '@/stores/library'
+import { useLocale } from '@/utils/i18n'
 
 interface BookWithProgress extends BookRecord {
   progress?: ProgressRecord
@@ -108,6 +106,7 @@ const emit = defineEmits<{
 }>()
 
 const isDragging = ref(false)
+const { t, locale } = useLocale()
 
 const handleDrop = (event: DragEvent) => {
   isDragging.value = false
@@ -125,6 +124,10 @@ function animateToTarget(bookId: string, target: number) {
     cancelAnimationFrame(rafIds.get(bookId)!)
   }
   const current = animatedProgress[bookId] ?? 0
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    animatedProgress[bookId] = target
+    return
+  }
   if (current === target) return
 
   const startTime = performance.now()
@@ -148,124 +151,64 @@ function animateToTarget(bookId: string, target: number) {
 watch(
   () => props.importingBooks?.map(b => ({ id: b.id, progress: b.progress })),
   (books) => {
+    const active = new Set(books?.map(book => book.id))
+    for (const [id, raf] of rafIds) {
+      if (!active.has(id)) { cancelAnimationFrame(raf); rafIds.delete(id) }
+    }
+    for (const id of Object.keys(animatedProgress)) {
+      if (!active.has(id)) delete animatedProgress[id]
+    }
     books?.forEach(b => animateToTarget(b.id, b.progress))
   },
-  { deep: true }
+  { immediate: true }
 )
 
 onBeforeUnmount(() => {
   rafIds.forEach(id => cancelAnimationFrame(id))
   // 释放封面 blob URL，防止内存泄漏
-  for (const url of coverUrls.values()) URL.revokeObjectURL(url)
+  for (const cached of coverUrls.values()) URL.revokeObjectURL(cached.url)
   coverUrls.clear()
 })
 
-const coverUrls = new Map<string, string>()
+const coverUrls = new Map<string, { url: string; cover: BookRecord['cover']; title: string }>()
+
+watch(() => props.books, books => {
+  const active = new Set(books.map(book => book.id))
+  for (const [id, cached] of coverUrls) {
+    if (!active.has(id)) { URL.revokeObjectURL(cached.url); coverUrls.delete(id) }
+  }
+}, { flush: 'post' })
 
 function getCoverUrl(book: BookRecord): string {
-  let url = coverUrls.get(book.id)
+  const cached = coverUrls.get(book.id)
+  if (cached && (cached.cover !== book.cover || (!book.cover && cached.title !== book.title))) {
+    URL.revokeObjectURL(cached.url)
+    coverUrls.delete(book.id)
+  }
+  let url = coverUrls.get(book.id)?.url
   if (!url) {
     let blob: Blob
     if (book.cover) {
       const mime = detectImageMime(book.cover)
       blob = new Blob([book.cover], { type: mime })
     } else {
-      const canvas = document.createElement('canvas')
-      const w = 300, h = 420
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')!
-
-      let hash = 0
-      for (let i = 0; i < book.title.length; i++) {
-        hash = book.title.charCodeAt(i) + ((hash << 5) - hash)
-      }
-      const h1 = Math.abs(hash) % 360
-      const h2 = (h1 + 40) % 360
-
-      const gradient = ctx.createLinearGradient(0, 0, w, h)
-      gradient.addColorStop(0, `hsl(${h1}, 60%, 45%)`)
-      gradient.addColorStop(1, `hsl(${h2}, 50%, 35%)`)
-      ctx.fillStyle = gradient
-      ctx.fillRect(0, 0, w, h)
-
-      ctx.globalAlpha = 0.08
-      ctx.fillStyle = '#fff'
-      ctx.beginPath()
-      ctx.arc(w * 0.8, h * 0.2, 120, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.beginPath()
-      ctx.arc(w * 0.15, h * 0.85, 80, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.globalAlpha = 1
-
-      ctx.fillStyle = '#fff'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-
-      const maxChars = 12
-      const displayTitle = book.title.length > maxChars ? book.title.slice(0, maxChars) + '...' : book.title
-
-      let fontSize = 28
-      ctx.font = `bold ${fontSize}px sans-serif`
-      while (ctx.measureText(displayTitle).width > w - 40 && fontSize > 16) {
-        fontSize -= 2
-        ctx.font = `bold ${fontSize}px sans-serif`
-      }
-
-      const chars = displayTitle.split('')
-      const lines: string[] = []
-      let line = ''
-      for (const ch of chars) {
-        const test = line + ch
-        if (ctx.measureText(test).width > w - 40) {
-          lines.push(line)
-          line = ch
-        } else {
-          line = test
-        }
-      }
-      if (line) lines.push(line)
-
-      const lineHeight = fontSize * 1.4
-      const startY = h / 2 - (lines.length - 1) * lineHeight / 2
-
-      ctx.shadowColor = 'rgba(0,0,0,0.3)'
-      ctx.shadowBlur = 6
-      ctx.shadowOffsetY = 2
-
-      lines.forEach((l, i) => {
-        ctx.fillText(l, w / 2, startY + i * lineHeight)
-      })
-
-      blob = canvasToBlob(canvas)
+      blob = createBookCover(book.title, book.author || '')
     }
     url = URL.createObjectURL(blob)
-    coverUrls.set(book.id, url)
+    coverUrls.set(book.id, { url, cover: book.cover, title: book.title })
   }
   return url
 }
 
 // 通过文件魔数检测图片 MIME 类型
 function detectImageMime(buffer: ArrayBuffer): string {
-  const arr = new Uint8Array(buffer, 0, 4)
+  const arr = new Uint8Array(buffer).subarray(0, 4)
   if (arr[0] === 0xFF && arr[1] === 0xD8) return 'image/jpeg'
   if (arr[0] === 0x89 && arr[1] === 0x50 && arr[2] === 0x4E && arr[3] === 0x47) return 'image/png'
   if (arr[0] === 0x47 && arr[1] === 0x49 && arr[2] === 0x46) return 'image/gif'
   if (arr[0] === 0x52 && arr[1] === 0x49 && arr[2] === 0x46 && arr[3] === 0x46) return 'image/webp'
   if (arr[0] === 0x3C) return 'image/svg+xml'
   return 'image/jpeg' // 默认
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement): Blob {
-  const dataUrl = canvas.toDataURL('image/png')
-  const base64 = dataUrl.split(',')[1]
-  const binaryString = atob(base64)
-  const bytes = new Uint8Array(binaryString.length)
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i)
-  }
-  return new Blob([bytes], { type: 'image/png' })
 }
 
 function formatFileSize(bytes: number): string {
@@ -279,374 +222,66 @@ function formatTime(timestamp: number): string {
   const now = new Date()
   const diff = now.getTime() - date.getTime()
 
-  if (diff < 60 * 1000) return '刚刚'
-  if (diff < 60 * 60 * 1000) return Math.floor(diff / (60 * 1000)) + ' 分钟前'
-  if (diff < 24 * 60 * 60 * 1000) return Math.floor(diff / (60 * 60 * 1000)) + ' 小时前'
-  return date.toLocaleDateString()
+  if (diff < 60 * 1000) return t('刚刚')
+  if (diff < 60 * 60 * 1000) return t('{count} 分钟前', { count: Math.floor(diff / (60 * 1000)) })
+  if (diff < 24 * 60 * 60 * 1000) return t('{count} 小时前', { count: Math.floor(diff / (60 * 60 * 1000)) })
+  return new Intl.DateTimeFormat(locale.value === 'en' ? 'en-US' : 'zh-CN').format(date)
 }
 
 function formatReadingTime(seconds: number): string {
-  if (seconds <= 0) return '0 分钟'
+  if (seconds <= 0) return t('{minutes} 分钟', { minutes: 0 })
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
-  if (hours > 0) return `${hours}小时${minutes}分钟`
-  return `${minutes}分钟`
+  if (hours > 0) return t('{hours}小时{minutes}分钟', { hours, minutes })
+  return t('{minutes} 分钟', { minutes })
 }
 
 function confirmDelete(bookId: string) {
-  if (confirm('确定要删除这本书吗？相关的书签和笔记也会被删除。')) {
+  if (confirm(t('确定要删除这本书吗？相关的书签和笔记也会被删除。'))) {
     emit('bookDelete', bookId)
   }
 }
 </script>
 
 <style scoped>
-.book-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 176px);
-  gap: 28px 30px;
-  justify-content: center;
-}
-
-@media (max-width: 768px) {
-  .book-grid {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 15px;
-  }
-}
-
-@media (max-width: 480px) {
-  .book-grid {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
-  }
-}
-
-.book-card {
-  position: relative;
-  background: rgba(14, 26, 50, 0.75);
-  border-radius: var(--qr-radius-lg);
-  overflow: hidden;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(100, 140, 200, 0.08);
-  cursor: pointer;
-  transition: transform var(--qr-transition), box-shadow var(--qr-transition), border-color var(--qr-transition), background var(--qr-transition);
-  border: 1px solid rgba(100, 140, 200, 0.18);
-  outline: none;
-}
-
-.book-card:hover,
-.book-card:focus-visible {
-  transform: translateY(-4px);
-  box-shadow: 0 6px 24px rgba(70, 120, 200, 0.15), 0 0 0 1px rgba(100, 140, 200, 0.15);
-  border-color: rgba(124, 179, 245, 0.25);
-  background: rgba(14, 26, 50, 0.9);
-}
-
-.book-card:focus-visible {
-  box-shadow: 0 0 0 3px rgba(124, 179, 245, 0.28), 0 6px 24px rgba(70, 120, 200, 0.15);
-}
-
-.import-card {
-  position: relative;
-  border: 1px solid rgba(139, 92, 246, 0.2);
-  border-radius: var(--qr-radius-lg);
-  background: linear-gradient(160deg, rgba(30, 27, 75, 0.5) 0%, rgba(45, 40, 90, 0.4) 50%, rgba(30, 27, 75, 0.5) 100%);
-  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.06), inset 0 0 30px rgba(139, 92, 246, 0.03);
-  overflow: hidden;
-}
-
-.import-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: 
-    radial-gradient(circle at 20% 20%, rgba(139, 92, 246, 0.05), transparent 50%),
-    radial-gradient(circle at 80% 80%, rgba(124, 58, 237, 0.04), transparent 50%);
-  pointer-events: none;
-}
-
-.import-card:hover,
-.import-card:focus-visible {
-  border-color: rgba(139, 92, 246, 0.4);
-  background: linear-gradient(160deg, rgba(30, 27, 75, 0.65) 0%, rgba(45, 40, 90, 0.55) 50%, rgba(30, 27, 75, 0.65) 100%);
-  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.12), 0 0 20px rgba(139, 92, 246, 0.06), inset 0 0 30px rgba(139, 92, 246, 0.05);
-  transform: translateY(-2px);
-}
-
-.import-card.is-dragging {
-  border-color: #a78bfa;
-  background: linear-gradient(160deg, rgba(30, 27, 75, 0.75) 0%, rgba(45, 40, 90, 0.65) 50%, rgba(30, 27, 75, 0.75) 100%);
-  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.2), 0 0 24px rgba(139, 92, 246, 0.1);
-  transform: translateY(-2px);
-}
-
-.import-cover {
-  background: linear-gradient(135deg, rgba(30, 27, 75, 0.4), rgba(45, 40, 90, 0.3));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.import-icon-wrap {
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(124, 58, 237, 0.08));
-  border: 1.5px solid rgba(139, 92, 246, 0.25);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all var(--qr-transition);
-  box-shadow: 0 0 16px rgba(139, 92, 246, 0.06);
-}
-
-.import-card:hover .import-icon-wrap,
-.import-card:focus-visible .import-icon-wrap {
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(124, 58, 237, 0.18));
-  border-color: rgba(139, 92, 246, 0.45);
-  box-shadow: 0 0 20px rgba(139, 92, 246, 0.12);
-  transform: scale(1.05);
-}
-
-.import-card.is-dragging .import-icon-wrap {
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(124, 58, 237, 0.22));
-  border-color: #a78bfa;
-  box-shadow: 0 0 24px rgba(139, 92, 246, 0.18);
-  transform: scale(1.08);
-}
-
-.import-icon {
-  width: 24px;
-  height: 24px;
-  color: #a78bfa;
-  opacity: 0.9;
-}
-
-.import-info {
-  background: linear-gradient(180deg, rgba(30, 27, 75, 0.3), rgba(45, 40, 90, 0.2));
-}
-
-.import-info .book-title {
-  color: #d4d0f0;
-  font-weight: 600;
-}
-
-.import-info .book-meta {
-  color: #a5a0d4;
-  font-style: normal;
-}
-
-.book-cover {
-  width: 100%;
-  height: 242px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #1a2540, #0f1a30);
-  overflow: hidden;
-  position: relative;
-}
-
-.book-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  box-shadow: inset 0 0 0 1px rgba(191, 149, 63, 0.1);
-}
-
-.progress-overlay {
-  position: absolute;
-  bottom: 8px;
-  left: 8px;
-  right: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.progress-bar-track {
-  height: 4px;
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  overflow: hidden;
-  backdrop-filter: blur(2px);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
-.progress-bar-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #7cb3f5, #5a9cf4);
-  transition: width 0.3s ease;
-  border-radius: 999px;
-  box-shadow: 0 0 8px rgba(124, 179, 245, 0.42);
-}
-
-.progress-text {
-  font-size: 11px;
-  color: #c8d8f0;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
-  text-align: left;
-  font-weight: 600;
-  font-family: Georgia, serif;
-  letter-spacing: 0.5px;
-}
-
-.book-info {
-  padding: 14px 14px 16px;
-  background: linear-gradient(180deg, rgba(14, 26, 50, 0.85), rgba(14, 26, 50, 0.75));
-}
-
-.import-info {
-  background: linear-gradient(180deg, rgba(30, 27, 75, 0.7), rgba(45, 40, 90, 0.6));
-}
-
-.import-info .book-title {
-  color: #c8d8f0;
-  font-weight: 600;
-}
-
-.import-info .book-meta {
-  color: #8ea4c4;
-  font-style: normal;
-}
-
-.book-title {
-  margin: 0 0 5px;
-  font-size: 14px;
-  color: #c8d8f0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 700;
-}
-
-.book-author {
-  margin: 0 0 6px;
-  font-size: 12px;
-  color: #8ea4c4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-style: normal;
-}
-
-.book-meta {
-  margin: 0 0 3px;
-  font-size: 12px;
-  color: #5e7294;
-}
-
-.book-time {
-  margin: 0;
-  font-size: 11px;
-  color: #5e7294;
-}
-
-.delete-btn {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  background: rgba(14, 26, 50, 0.85);
-  color: #f87171;
-  border: 1px solid rgba(248, 113, 113, 0.18);
-  border-radius: 999px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--qr-transition-fast), background var(--qr-transition-fast), transform var(--qr-transition-fast);
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  backdrop-filter: blur(10px);
-}
-
-.delete-btn svg {
-  width: 17px;
-  height: 17px;
-}
-
-.book-card:hover .delete-btn,
-.book-card:focus-within .delete-btn {
-  opacity: 1;
-}
-
-.delete-btn:hover {
-  background: rgba(248, 113, 113, 0.2);
-  transform: scale(1.04);
-}
-
-.importing-card {
-  cursor: default;
-}
-
-.importing-card:hover {
-  transform: none;
-  box-shadow: var(--qr-shadow-sm);
-}
-
-.importing-cover {
-  position: relative;
-  background: linear-gradient(135deg, #f8efe2 0%, #e9dcc9 100%);
-  flex-direction: column;
-  gap: 8px;
-}
-
-.import-overlay {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  color: #8b7355;
-}
-
-.import-icon {
-  width: 36px;
-  height: 36px;
-  opacity: 0.5;
-}
-
-.import-progress-track {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: rgba(139, 115, 85, 0.12);
-}
-
-.import-progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, var(--qr-primary), #60a5fa);
-  border-radius: 0 999px 999px 0;
-  position: relative;
-  overflow: hidden;
-}
-
-.import-progress-shimmer {
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.4) 50%,
-    transparent 100%
-  );
-  animation: shimmer 1.5s infinite;
-}
-
-@keyframes shimmer {
-  0% { left: -100%; }
-  100% { left: 100%; }
-}
-
-.importing-card .book-time {
-  color: #bf953f;
-}
+.book-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 40px 36px; }
+.book-card { position: relative; min-width: 0; border-radius: 6px; }
+.book-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; color: var(--ws-text); font: inherit; text-align: left; cursor: pointer; }
+.book-open:focus-visible, .import-card:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 6px; }
+.book-cover { position: relative; box-sizing: border-box; aspect-ratio: 5 / 7; width: 100%; border-radius: 3px 7px 7px 3px; overflow: hidden; background: #1b2839; box-shadow: 0 8px 20px #00000029, 0 0 0 1px #ffffff0d; transition: transform 200ms, box-shadow 200ms; }
+.book-cover::after { content: ''; pointer-events: none; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 4px 0 6px #00000026, inset 1px 0 #ffffff20; }
+.book-open:hover .book-cover { transform: translateY(-4px); box-shadow: 0 15px 28px #00000038, 0 0 0 1px #ffffff1a; }
+.book-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.book-info { padding: 16px 0 0; }
+.book-title { font: 500 15px/1.55 var(--ui-font); margin: 0 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ws-text); }
+.book-author { margin: 0 0 7px; font-size: 12px; color: var(--ws-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.book-meta, .book-time { margin: 0; color: var(--ws-muted); font-size: 11px; line-height: 1.9; }
+.book-meta { letter-spacing: .035em; }
+.progress-overlay { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; padding: 28px 12px 10px; display: flex; flex-direction: column-reverse; gap: 6px; background: linear-gradient(transparent, #06101ed9); }
+.progress-bar-track { height: 2px; background: #ffffff33; border-radius: 2px; overflow: hidden; }
+.progress-bar-fill { height: 100%; background: #e2c893; }
+.progress-text { color: #f0eadf; font-size: 11px; font-variant-numeric: tabular-nums; }
+.delete-btn { position: absolute; top: 8px; right: 8px; z-index: 2; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 1px solid #ffffff30; border-radius: 6px; background: #0f1724e8; color: #edf0f4; opacity: 0; cursor: pointer; transition: opacity 160ms, background 160ms; }
+.delete-btn svg { width: 16px; height: 16px; }
+.book-card:hover .delete-btn, .book-card:focus-within .delete-btn { opacity: 1; }
+.delete-btn:hover { background: #7e363e; }
+.import-card { cursor: pointer; outline-offset: 6px; }
+.import-cover { display: grid; place-items: center; border: 1px dashed #49596c; background: transparent; box-shadow: none; border-radius: 6px; }
+.import-cover::after { display: none; }
+.import-icon-wrap { display: grid; place-items: center; width: 48px; height: 48px; color: var(--ws-muted); border: 1px solid var(--ws-border); border-radius: 50%; }
+.import-icon { width: 22px; height: 22px; }
+.import-info .book-title { color: #c4cedd; }
+.import-card:hover .import-cover, .import-card.is-dragging .import-cover { background: var(--ws-panel); border-color: var(--ws-accent); }
+.import-card:hover .import-icon-wrap { color: var(--ws-accent); border-color: var(--ws-accent); }
+.importing-card { cursor: default; }
+.importing-cover { display: grid; place-items: center; background: #1a2b3b; border: 1px solid var(--ws-border); box-shadow: none; }
+.import-overlay { color: var(--ws-muted); }
+.import-overlay svg { width: 32px; height: 32px; }
+.import-progress-track { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: #ffffff18; }
+.import-progress-fill { height: 100%; background: var(--ws-accent); }
+.importing-card .book-time { color: var(--ws-accent); }
+@media (max-width: 1100px) { .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 28px; } }
+@media (max-width: 760px) { .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 22px; } }
+@media (max-width: 480px) { .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 20px; } .book-title { font-size: 14px; } }
+@media (hover: none) { .delete-btn { opacity: 1; } }
 </style>

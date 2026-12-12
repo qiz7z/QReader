@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import './style.css'
+import './styles/workspace.css'
 import { useReaderStore } from '@/stores/reader'
 
 const app = createApp(App)

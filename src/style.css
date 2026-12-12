@@ -415,6 +415,14 @@ input, select, textarea {
 
 /* 主题跟随由 readerStore + AppLayout 的 theme-* class 统一管理，不使用半成品 auto-follow */
 
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @media (max-width: 600px) {
   :root {
     font-size: 14px;

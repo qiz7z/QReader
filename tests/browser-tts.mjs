@@ -26,7 +26,10 @@ try {
     const path = new URL(route.request().url()).pathname
     const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
     if (route.request().method() === 'OPTIONS') { await route.fulfill({ headers }); return }
-    if (path.endsWith('/local/status')) {
+    if (route.request().method() === 'POST') assert.equal(route.request().headers()['x-qreader-token'], 'fixture-session', 'All local writes and synthesis use the session token')
+    if (path === '/api/session') {
+      await route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify({ token: 'fixture-session' }) })
+    } else if (path.endsWith('/local/status')) {
       await statusGate
       await route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify(localStatus) })
     } else if (path.endsWith('/local/gpu/detect')) {
@@ -156,7 +159,7 @@ try {
   mode = 'partial-fail'
   const audioStartsBeforeFailure = await page.evaluate(() => window.__audioStarts)
   await panel.getByRole('button', { name: '开始朗读', exact: true }).click()
-  await panel.getByRole('button', { name: '重试 1 段', exact: true }).waitFor()
+  await panel.getByRole('button', { name: '重试失败片段', exact: true }).waitFor()
   await panel.getByRole('alert').waitFor()
   assert.equal(await page.evaluate(() => window.__audioStarts), audioStartsBeforeFailure, 'A chapter with a failed segment must not begin playback')
   const failedProgress = panel.getByRole('progressbar', { name: '整章音频加载进度' })
@@ -165,7 +168,7 @@ try {
   await snapshot('tts-error')
   console.log('PASS: a failed chapter segment blocks playback and offers a targeted retry')
   mode = 'hold'
-  await panel.getByRole('button', { name: '重试 1 段', exact: true }).click()
+  await panel.getByRole('button', { name: '重试失败片段', exact: true }).click()
   await panel.getByRole('button', { name: '取消准备', exact: true }).waitFor()
   await waitJobs(1)
   assert.equal(jobs.length, 1, 'Retry only requests the previously failed paragraph')
@@ -221,10 +224,10 @@ try {
   assert.equal(await installProgress.getAttribute('value'), null, 'Unknown total uses indeterminate progress')
   localStatus.downloadProgress = { phase: 'downloading', receivedBytes: 50 * 1024 * 1024, totalBytes: 100 * 1024 * 1024 }
   await page.waitForFunction(() => document.querySelector('progress[aria-label="离线音色安装进度"]')?.value === 50)
-  await panel.getByText('已下载 50.0 MB / 100.0 MB', { exact: true }).waitFor()
+  await panel.locator('.model-progress p').filter({ hasText: '50.0 MB' }).waitFor()
   await snapshot('tts-downloading')
   localStatus.downloadProgress = { phase: 'downloading', receivedBytes: 55 * 1024 * 1024, totalBytes: null }
-  await panel.getByText('已下载 55.0 MB，等待服务器提供总大小', { exact: true }).waitFor()
+  await panel.locator('.model-progress p').filter({ hasText: '55.0 MB' }).waitFor()
   assert.equal(await installProgress.getAttribute('value'), null, 'Unknown content length never invents a percentage')
   localStatus.downloadProgress.phase = 'extracting'
   await panel.getByText('Kokoro · 正在安装', { exact: true }).waitFor()
