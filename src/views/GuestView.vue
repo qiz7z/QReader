@@ -41,6 +41,7 @@ const name = ref('')
 const switching = ref(false)
 const switchError = ref('')
 const { t, locale, toggleLocale } = useLocale()
+const annotationSwitchError = () => t('PDF 标注还没有保存成功。请先回到原阅读空间重试保存，再切换。')
 const reloadProfiles = () => { profiles.value = getGuestProfiles(); active.value = getActiveGuest() }
 // The new document binds its storage to the selected guest during startup.
 // Keep any outstanding writes in this document attached to its old workspace.
@@ -52,20 +53,20 @@ async function enter(_profile: GuestProfile) {
     window.location.assign('/')
   } catch {
     switching.value = false
-    switchError.value = 'PDF 标注还没有保存成功。请先回到原阅读空间重试保存，再切换。'
+    switchError.value = annotationSwitchError()
   }
 }
 async function switchGuest(id: string) {
   if (switching.value) return
   try { await flushAnnotationWrites() }
-  catch { switchError.value = 'PDF 标注还没有保存成功。请先回到原阅读空间重试保存，再切换。'; return }
+  catch { switchError.value = annotationSwitchError(); return }
   const profile = activateGuest(id)
   if (profile) await enter(profile)
 }
 async function createNewGuest() {
   if (switching.value) return
   try { await flushAnnotationWrites() }
-  catch { switchError.value = 'PDF 标注还没有保存成功。请先回到原阅读空间重试保存，再切换。'; return }
+  catch { switchError.value = annotationSwitchError(); return }
   await enter(createGuest(name.value))
 }
 onMounted(() => { reloadProfiles(); if (active.value && !profiles.value.length) router.replace('/') })

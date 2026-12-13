@@ -21,6 +21,7 @@ export class MemoryOPFS extends OPFSStorage {
     this.files.set(this.key(path, name), value instanceof Blob ? await value.arrayBuffer() : value.slice(0))
   }
   async readBinary(path, name) { return this.files.get(this.key(path, name))?.slice(0) ?? null }
+  async deleteFile(path, name) { this.files.delete(this.key(path, name)) }
   async listDirectory(path) {
     const prefix = path.join('/') + '/'
     return [...this.files.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))

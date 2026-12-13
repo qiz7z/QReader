@@ -34,7 +34,7 @@
     <div v-if="bookLoading || bookError" class="reader-feedback" :aria-busy="bookLoading">
       <p v-if="bookLoading" role="status">{{ t('正在打开书籍…') }}</p>
       <template v-else>
-        <p role="alert">{{ bookError }}</p>
+        <p role="alert">{{ t(bookError) }}</p>
         <div class="reader-feedback-actions">
           <button type="button" @click.stop="loadBook(bookId)">{{ t('重试') }}</button>
           <button type="button" @click.stop="goToLibrary">{{ t('返回书架') }}</button>
@@ -1463,7 +1463,7 @@ async function loadShelf() {
     // 按最近阅读时间排序，未读的排后面
     shelfList.value = items.sort((a, b) => (b.progress?.updatedAt || 0) - (a.progress?.updatedAt || 0))
   } catch {
-    if (!readerDisposed) shelfError.value = '书架加载失败，请重试。'
+    if (!readerDisposed) shelfError.value = t('书架加载失败，请重试。')
   } finally { shelfLoading.value = false }
 }
 async function openBook(id: string) {
@@ -1732,9 +1732,9 @@ function startProxyHealthCheck() {
     if (isProxyAvailable.value !== available) {
       isProxyAvailable.value = available
       if (available) {
-        showTtsToast('TTS 代理已就绪', 2000)
+        showTtsToast(t('TTS 代理已就绪'), 2000)
       } else {
-        showTtsToast('TTS 代理不可用', 3000)
+        showTtsToast(t('TTS 代理不可用'), 3000)
       }
     }
   }, 30000)
@@ -1750,7 +1750,7 @@ function stopProxyHealthCheck() {
 // Local device operations own their polling and cleanup outside the reader view.
 const { localTtsStatus, gpuBusy, gpuError, configureGpu, refreshLocalTtsStatus, downloadLocalModel } = useLocalTts({
   mobile: isMobilePlatform, playbackPhase, voicesError,
-  notify: showTtsToast, onInstalled: () => loadAllVoices(true),
+  notify: showTtsToast, translate: t, onInstalled: () => loadAllVoices(true),
 })
 // 第 3 层兜底：Edge 与本地都不可用时，本次朗读会话强制切换系统语音
 const forceSpeechFallback = ref(false)
@@ -1846,7 +1846,7 @@ function loadAllVoices(refresh = false): Promise<void> {
     await Promise.allSettled([systemTask, localTask])
     if (!readerDisposed) {
       isVoicesLoaded.value = true
-      if (!voiceCache.value.length) voicesError.value = '暂未发现可用音色，请检查设备语音后重试。'
+      if (!voiceCache.value.length) voicesError.value = t('暂未发现可用音色，请检查设备语音后重试。')
     }
   })().finally(() => {
     voicesLoading.value = false
@@ -1937,12 +1937,12 @@ async function synthesizeViaEdge(text: string, voice: string, timeoutMs = TTS_FE
     }
     // 服务端降级提示：Edge 挂了走本地离线时，轻提示一次
     const engine = resp.headers.get('X-TTS-Engine') || 'edge'
-    if (engine === 'local' && lastEngineNotified !== 'local') {
+    if (engine === 'local' && !voice.startsWith('local:') && lastEngineNotified !== 'local') {
       lastEngineNotified = 'local'
-      showTtsToast('在线朗读不可用，已切换本地离线语音', 3500)
+      showTtsToast(t('在线朗读不可用，已切换本地离线语音'), 3500)
     } else if (engine === 'edge' && lastEngineNotified === 'local') {
       lastEngineNotified = 'edge'
-      showTtsToast('在线朗读已恢复', 2500)
+      showTtsToast(t('在线朗读已恢复'), 2500)
     }
     const ab = await resp.arrayBuffer()
     const ct = resp.headers.get('Content-Type') || 'audio/mpeg'
@@ -1968,8 +1968,10 @@ const chapterLoading = computed(() => chapterBuffer.value?.phase === 'loading' ?
 let chapterLoadInFlight = false
 let chapterLoadGeneration = 0
 let chapterLoadAbort: AbortController | null = null
+let chapterNeedsSystemVoice = false
 
 function cancelChapterLoad() {
+  chapterNeedsSystemVoice = false
   chapterLoadGeneration++
   chapterLoadAbort?.abort()
   chapterLoadAbort = null
@@ -2016,6 +2018,7 @@ async function loadChapterAudio(): Promise<boolean> {
     && currentChapter.value === chapter
     && !!chapterLoadAbort
     && !chapterLoadAbort.signal.aborted
+  let unavailable = 0
   const workerOptions = (batch: Array<{ index: number; text: string }>) => runSynthWorkers(batch, {
     voice, timeoutMs: timeout, signal: chapterSignal,
     inFlight: chapterAudioRequests,
@@ -2025,7 +2028,8 @@ async function loadChapterAudio(): Promise<boolean> {
       if (gen !== chapterLoadGeneration || chapterBuffer.value?.chapter !== chapter) return
       chapterBuffer.value.done++
     },
-    onFail: () => {
+    onFail: error => {
+      if (error?.code === 'NO_LOCAL') unavailable++
       if (gen === chapterLoadGeneration && chapterBuffer.value?.chapter === chapter) chapterBuffer.value.failed++
     },
     onStore: (i, blob) => {
@@ -2043,6 +2047,7 @@ async function loadChapterAudio(): Promise<boolean> {
 
   chapterLoadInFlight = false
   const failed = chapterBuffer.value?.chapter === chapter ? chapterBuffer.value.failed : 0
+  chapterNeedsSystemVoice = unavailable === tasks.length && !audioCache.size
   if (chapterBuffer.value?.chapter === chapter) chapterBuffer.value.phase = failed ? 'error' : 'complete'
   if (!failed) maybePreloadNextChapter()
   return true
@@ -2058,7 +2063,7 @@ async function runSynthWorkers(
     concurrency: number
     stillValid: () => boolean
     onDone: () => void
-    onFail: () => void
+    onFail: (error: { code?: string }) => void
     onStore: (index: number, blob: Blob) => void
     inFlight?: Map<number, Promise<Blob>>
   }
@@ -2078,8 +2083,8 @@ async function runSynthWorkers(
         opts.onDone()
       } catch (err: any) {
         if (aborted || err.name === 'AbortError' || !opts.stillValid()) { aborted = true; return }
-        opts.onFail()
-        console.warn(`[TTS] 批量合成第${task.index + 1}段失败（播放到该段时现场重试）:`, err.message)
+        opts.onFail(err)
+        console.warn(`[TTS] 批量合成第${task.index + 1}段失败:`, err.message)
       } finally {
         if (opts.inFlight?.get(task.index) === request) opts.inFlight.delete(task.index)
       }
@@ -2099,17 +2104,18 @@ const retryMap = new Map<number, number>()
 const nextChapterCache = ref<{
   chapter: number
   entries: Map<number, { blob: Blob; url: string }>
-  target: { map: Map<number, { blob: Blob; url: string }> }
   complete: boolean
 } | null>(null)
 const nextPreloading = ref<{ total: number; done: number } | null>(null)
 let nextPreloadGeneration = 0
 let nextPreloadAbort: AbortController | null = null
+let nextPreloadTask: Promise<void> | null = null
 
 function cancelNextPreload() {
   nextPreloadGeneration++
   nextPreloadAbort?.abort()
   nextPreloadAbort = null
+  nextPreloadTask = null
   nextPreloading.value = null
   if (nextChapterCache.value) {
     for (const e of nextChapterCache.value.entries.values()) URL.revokeObjectURL(e.url)
@@ -2127,8 +2133,7 @@ function promoteNextChapterCache() {
     if (!audioCache.has(i)) audioCache.set(i, e)
     else URL.revokeObjectURL(e.url)
   }
-  // 让已启动的 worker 在提升后继续写入当前播放缓存，而不是脱离管理的旧 Map
-  nc.target.map = audioCache
+  nextPreloadTask = null
   nextChapterCache.value = null
 }
 
@@ -2141,7 +2146,7 @@ function maybePreloadNextChapter() {
   if (!book.value) return
   const next = currentChapter.value + 1
   if (next >= book.value.content.length) return               // 已是最后一章
-  startNextChapterPreload(next)
+  nextPreloadTask = startNextChapterPreload(next)
 }
 
 async function startNextChapterPreload(chapter: number) {
@@ -2162,9 +2167,7 @@ async function startNextChapterPreload(chapter: number) {
   }
 
   const entries = new Map<number, { blob: Blob; url: string }>()
-  // worker 通过 target.map 写入；提升时 target.map 切到 audioCache，在飞结果随之进入当前播放缓存
-  const target = { map: entries }
-  nextChapterCache.value = { chapter, entries, target, complete: false }
+  nextChapterCache.value = { chapter, entries, complete: false }
   nextPreloading.value = { total: tasks.length, done: 0 }
 
   const isLocal = selectedVoiceName.value.startsWith('local:')
@@ -2177,11 +2180,13 @@ async function startNextChapterPreload(chapter: number) {
     signal: abort.signal,
     concurrency: isLocal ? 1 : 4,
     stillValid: () => gen === nextPreloadGeneration && !abort.signal.aborted,
-    onDone: () => { if (nextPreloading.value) nextPreloading.value.done++ },
+    onDone: () => {
+      if (nextPreloading.value) nextPreloading.value.done++
+      if (chapterBuffer.value?.chapter === chapter && chapterBuffer.value.phase === 'loading') chapterBuffer.value.done++
+    },
     onFail: () => { console.warn(`[TTS] 下一章预载部分段落失败，保留已缓存部分`) },
     onStore: (i, blob) => {
-      const destination = target.map
-      if (!destination.has(i)) destination.set(i, { blob, url: URL.createObjectURL(blob) })
+      if (!entries.has(i)) entries.set(i, { blob, url: URL.createObjectURL(blob) })
     },
   })
 
@@ -2190,10 +2195,9 @@ async function startNextChapterPreload(chapter: number) {
   nextPreloadAbort = null
   const complete = entries.size === tasks.length
   if (nextChapterCache.value?.chapter === chapter) nextChapterCache.value.complete = complete
+  if (currentChapter.value === chapter) return
   const title = book.value?.content?.[chapter]?.title || `第 ${chapter + 1} 章`
-  showTtsToast(complete ? `下一章「${title}」音频已就绪` : `下一章「${title}」已准备部分音频`, 3000)
-  // 若本次预载已经随自动跳章提升，启动下一章预载链
-  if (currentChapter.value === chapter && !nextChapterCache.value) maybePreloadNextChapter()
+  showTtsToast(t(complete ? '下一章「{title}」音频已就绪' : '下一章「{title}」已准备部分音频', { title }), 3000)
 }
 
 async function playEdgeSentence(index: number) {
@@ -2306,7 +2310,7 @@ function handleEdgeError(index: number) {
     if (forceSpeechFallback.value || lastServerErrorCode === 'NO_LOCAL') {
       if (!forceSpeechFallback.value) {
         forceSpeechFallback.value = true
-        showTtsToast('在线与离线语音均不可用，已切换系统语音朗读', 4000)
+        showTtsToast(t('在线与离线语音均不可用，已切换系统语音朗读'), 4000)
         retryCount2.value = 0
       }
       isSpeechError.value = false
@@ -2321,7 +2325,7 @@ function handleEdgeError(index: number) {
       playSpeechSentence(index)
       return
     }
-    showTtsToast(`第${index + 1}句朗读失败，已跳过`, 2500)
+    showTtsToast(t('第 {count} 句朗读失败，已跳过', { count: index + 1 }), 2500)
     isSpeechError.value = false
     advanceToNext(index)
   }
@@ -2350,7 +2354,7 @@ async function playSpeechSentence(index: number, useDefaultVoice = defaultSpeech
   if (!window.speechSynthesis) {
     stopReadAloud()
     playbackPhase.value = 'error'
-    playbackError.value = '当前设备没有可用的系统语音，请选择其他音色。'
+    playbackError.value = t('当前设备没有可用的系统语音，请选择其他音色。')
     return
   }
 
@@ -2423,7 +2427,7 @@ function handleSpeechError(index: number) {
     retryMap.delete(index)
     stopReadAloud()
     playbackPhase.value = 'error'
-    playbackError.value = '这个声音暂时无法播放，请重新尝试或换一个音色。'
+    playbackError.value = t('这个声音暂时无法播放，请重新尝试或换一个音色。')
   }
 }
 
@@ -2489,7 +2493,11 @@ function stopReadAloud(keepNextCache = false, keepAudioCache = false) {
   if (!keepAudioCache) clearAudioCache()
   retryMap.clear()
   cancelChapterLoad()
-  if (!keepNextCache) cancelNextPreload()
+  if (!keepNextCache) {
+    cancelNextPreload()
+    forceSpeechFallback.value = false
+    lastServerErrorCode = ''
+  }
   cancelPendingChapterAdvance()
   stopProxyHealthCheck()
   stopSpeechSynthesis()
@@ -2510,6 +2518,14 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
   pendingReadAloudGeneration = gen
   playbackPhase.value = 'starting'
   currentSentenceIndex.value = startIndex
+  // Only one worker pool may own the chapter. Join a slow preload before
+  // promoting its cache, then synthesize just the missing segments.
+  if (nextChapterCache.value?.chapter === currentChapter.value && nextPreloadTask && nextPreloading.value) {
+    const { total, done } = nextPreloading.value
+    chapterBuffer.value = { chapter: currentChapter.value, total, done, failed: 0, phase: 'loading' }
+    await nextPreloadTask
+    if (gen !== ttsGeneration) return
+  }
   promoteNextChapterCache()
 
   if (!skipVoiceLoad && !voiceCache.value.length) {
@@ -2518,8 +2534,8 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
     if (voiceCache.value.length === 0) {
       pendingReadAloudGeneration = null
       playbackPhase.value = 'error'
-      playbackError.value = '未找到可用音色，请刷新音色后重试。'
-      showTtsToast('未找到可用音色')
+      playbackError.value = t('未找到可用音色，请刷新音色后重试。')
+      showTtsToast(t('未找到可用音色'))
       return
     }
   }
@@ -2541,10 +2557,19 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
     if (gen !== ttsGeneration) return
     if (!ok) { pendingReadAloudGeneration = null; return } // 用户取消或已切换
     const failed = chapterBuffer.value?.failed || 0
+    if (failed && chapterNeedsSystemVoice && window.speechSynthesis) {
+      pendingReadAloudGeneration = null
+      cancelChapterLoad()
+      cancelNextPreload()
+      forceSpeechFallback.value = true
+      showTtsToast(t('在线与离线语音均不可用，已切换系统语音朗读'), 4000)
+      playSpeechSentence(startIndex, true)
+      return
+    }
     if (failed) {
       pendingReadAloudGeneration = null
       playbackPhase.value = 'error'
-      playbackError.value = `本章有 ${failed} 段音频未能加载，已就绪部分已保留；点击“重试”补齐后再播放。`
+      playbackError.value = t('本章有 {count} 段音频未能加载，已就绪部分已保留；点击“重试”补齐后再播放。', { count: failed })
       ttsState = 'idle'
       return
     }
@@ -2838,9 +2863,10 @@ function confirmJump() {
 
 // 数据管理
 async function handleClearAllData() {
-  if (confirm('确定要清除所有数据吗？此操作不可撤销。')) {
+  if (confirm(t('确定要清除所有数据吗？此操作不可撤销。'))) {
     await StorageService.deleteAllData()
-    alert('所有数据已清除')
+    readerStore.resetSettings()
+    alert(t('所有数据已清除'))
     window.location.reload()
   }
 }
@@ -2907,7 +2933,7 @@ function handleEraseAnnotations(annotationIds: string[]) {
 }
 
 function clearAllAnnotations() {
-  if (!currentFileId.value || !confirm('确定要清除当前 PDF 的所有标注吗？')) return
+  if (!currentFileId.value || !confirm(t('确定要清除当前 PDF 的所有标注吗？'))) return
   
   clearAnnotations(currentFileId.value)
   pdfAnnotations.value = []

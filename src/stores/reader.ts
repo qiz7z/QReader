@@ -2,6 +2,14 @@ import { defineStore } from 'pinia'
 import { profileStorageKey } from '@/services/GuestService'
 
 const LINE_HEIGHTS = [1.2, 1.4, 1.6, 1.8, 2.0]
+export const DEFAULT_READER_SETTINGS = {
+  fontSize: 3,
+  theme: 'parchment' as const,
+  fontWeight: 3,
+  fontFamily: 2,
+  lineHeight: 3,
+  readerMode: 'scroll' as const,
+}
 
 export const useReaderStore = defineStore('reader', {
   state: () => ({
@@ -45,6 +53,17 @@ export const useReaderStore = defineStore('reader', {
     setLocale(v: 'zh' | 'en') {
       this.locale = v
       try { localStorage.setItem('qreader-language', v) } catch {}
+    },
+    resetSettings() {
+      this.fontSize = DEFAULT_READER_SETTINGS.fontSize
+      this.theme = DEFAULT_READER_SETTINGS.theme
+      this.fontWeight = DEFAULT_READER_SETTINGS.fontWeight
+      this.fontFamily = DEFAULT_READER_SETTINGS.fontFamily
+      this.lineHeight = DEFAULT_READER_SETTINGS.lineHeight
+      this.readerMode = DEFAULT_READER_SETTINGS.readerMode
+      for (const key of ['reader-fontSize', 'reader-fontWeight', 'reader-theme', 'reader-fontFamily', 'reader-lineHeight', 'reader-readerMode', 'reader-voice', 'reader-speech-rate', 'reader-sidebar-width']) {
+        try { localStorage.removeItem(profileStorageKey(key)) } catch {}
+      }
     },
     initFromStorage() {
       try {

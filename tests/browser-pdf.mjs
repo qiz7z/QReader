@@ -3,7 +3,7 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'node:path'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib'
 
 // An ephemeral origin and browser profile keep the user's books untouched.
 const server = await createServer({ configFile: false, logLevel: 'error', plugins: [vue()], resolve: { alias: { '@': resolve('src') } }, server: { host: '127.0.0.1', port: 0 } })
@@ -28,6 +28,12 @@ try {
   await page.waitForURL('**/')
   const pdf = await PDFDocument.create()
   for (let i = 0; i < 12; i++) pdf.addPage(i === 0 ? [300, 400] : i === 2 ? [400, 500] : [600, 800])
+  const outlinePage = pdf.getPages()[2]
+  const outlineRoot = pdf.context.nextRef()
+  const outlineItem = pdf.context.nextRef()
+  pdf.context.assign(outlineRoot, pdf.context.obj({ Type: 'Outlines', First: outlineItem, Last: outlineItem, Count: 1 }))
+  pdf.context.assign(outlineItem, pdf.context.obj({ Title: PDFString.of('Third page'), Parent: outlineRoot, Dest: [outlinePage.ref, PDFName.of('Fit')] }))
+  pdf.catalog.set(PDFName.of('Outlines'), outlineRoot)
   const pdfBytes = Buffer.from(await pdf.save())
   await page.goto(base + '/library')
   await page.locator('input[type=file]').first().setInputFiles({ name: 'drawing-fixture.pdf', mimeType: 'application/pdf', buffer: pdfBytes })
@@ -35,6 +41,8 @@ try {
   await page.waitForURL('**/book/**')
   const bookUrl = page.url()
   const bookId = new URL(bookUrl).pathname.split('/').at(-1)
+  const parsedPdf = await page.evaluate(async id => (await import('/src/services/StorageService.ts')).StorageService.getParsedBook(id), bookId)
+  assert.equal(parsedPdf.toc[0].position, 3, 'Explicit PDF outline destinations resolve to their target page')
   const overlay = page.locator('.pdf-page-wrapper[data-page="1"] .annotation-overlay')
   async function ready() {
     await page.waitForFunction(() => document.querySelector('.pdf-page-wrapper[data-page="1"] .annotation-overlay')?.width > 300)
@@ -58,6 +66,11 @@ try {
     await page.mouse.up()
   }
   await ready()
+  await page.evaluate(async id => {
+    const { StorageService } = await import('/src/services/StorageService.ts')
+    const original = await StorageService.getBook(id)
+    await StorageService.saveBook({ ...original, id: 'duplicate' })
+  }, bookId)
   assert.equal(await overlay.evaluate(canvas => {
     const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
     canvas.dispatchEvent(event)
@@ -80,6 +93,13 @@ try {
   assert.equal(drawn.length, 2, 'Every gesture saves exactly one stroke, including the second gesture')
   assert.equal(new Set(drawn.map(a => a.id)).size, 2, 'Stored strokes never have duplicate IDs')
   console.log('PASS: consecutive real mouse gestures save exactly once')
+  await page.evaluate(async () => (await import('/src/services/StorageService.ts')).StorageService.deleteBook('duplicate'))
+  const sharedInk = await annotations()
+  assert.ok(sharedInk.length > 0)
+  await page.reload()
+  await ready()
+  assert.deepEqual(await annotations(), sharedInk)
+  console.log('PASS: deleting a duplicate PDF keeps shared annotations after reload')
 
   const rect = await overlay.boundingBox()
   await page.mouse.move(rect.x + 120, rect.y + 240)
@@ -342,6 +362,22 @@ try {
   })
   assert.equal(guestAnnotations, undefined, 'PDF annotations remain isolated across guest workspaces')
   console.log('PASS: PDF drawings stay isolated when switching workspaces')
+
+  // A broken PDF should announce the error and provide a recovery action.
+  const activeBookId = new URL(page.url()).pathname.split('/').at(-1)
+  await page.evaluate(async id => {
+    const { StorageService } = await import('/src/services/StorageService.ts')
+    const book = await StorageService.getBook(id)
+    const rawFile = new TextEncoder().encode('not a valid PDF document').buffer
+    await StorageService.saveBook({ ...book, rawFile })
+  }, activeBookId)
+  await page.reload()
+  const pdfError = page.locator('.pdf-reader [role="alert"]')
+  await pdfError.waitFor()
+  assert.equal(await page.locator('.pdf-reader').getAttribute('aria-busy'), 'false')
+  await pdfError.getByRole('button', { name: '重试', exact: true }).click()
+  await pdfError.waitFor()
+  console.log('PASS: invalid PDFs expose an announced error and an actionable retry')
   if (process.env.QREADER_REVIEW_SCREENSHOT_DIR) await page.screenshot({ path: resolve(process.env.QREADER_REVIEW_SCREENSHOT_DIR, 'pdf-drawing.png') })
   assert.deepEqual(errors, [])
 } finally {

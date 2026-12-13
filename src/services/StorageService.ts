@@ -1,9 +1,9 @@
 import { db, setActiveDatabase } from './db'
 import { opfs } from './opfs'
-import { backupBlob, emptyBackup, parseBackup } from './backup'
+import { backupBlob, emptyBackup, mergeProgress, mergeRelated, parseBackup } from './backup'
 import { migrateIndexedDBToOPFS } from './storageMigration'
 import { createBackupArchive, openBackupArchive, isBackupArchive, type ArchiveEntry, type ArchiveFrame, type ReportBackup } from './backupArchive'
-import type { AnnotationData } from '@/utils/annotationStorage'
+import { forgetAnnotations, flushAnnotationWrites, type AnnotationData } from '@/utils/annotationStorage'
 import { getPdfFileId } from '@/utils/pdfFileId'
 import type {
   BookRecord,
@@ -200,14 +200,9 @@ export class StorageService {
         }
       } else if (!['raw', 'covers', 'parsedBooks'].includes(collection)) {
         const value = await decode(frame)
-        if (this.useOPFS) {
-          const directory = collection === 'pdfAnnotations' || collection === 'pdfAnnotationFiles' ? 'pdf-annotations' : collection
-          await opfs.writeJSON(collection === 'settings' ? [] : [directory], collection === 'settings' ? 'settings.json' : `${id}.json`, value)
-        } else {
-          if (collection === 'settings') await this.saveSettings(value)
-          else if (['bookmarks', 'notes', 'pdfAnnotations'].includes(collection)) await (db as any)[collection].bulkPut(value)
-          else await (db as any)[collection].put(value)
-        }
+        if (collection === 'settings') await this.saveSettings(value)
+        else if (this.useOPFS) await opfs.mergeBackupRecord(collection, id, value)
+        else await this.mergeDatabaseRecord(collection, id, value)
       }
       done++
       report?.({ phase: 'importing', done, total: frames.length })
@@ -239,6 +234,28 @@ export class StorageService {
     return backupBlob(data)
   }
 
+  private static async mergeDatabaseRecord(collection: string, id: string, value: unknown): Promise<void> {
+    if (collection === 'progress') {
+      await db.transaction('rw', db.progress, async () => {
+        await db.progress.put(mergeProgress(await db.progress.get(id), value as ProgressRecord))
+      })
+    } else if (collection === 'pdfAnnotationFiles') {
+      await db.transaction('rw', db.pdfAnnotationFiles, async () => {
+        const current = await db.pdfAnnotationFiles.get(id)
+        const incoming = value as AnnotationData
+        if (!current || incoming.lastModified > current.lastModified) await db.pdfAnnotationFiles.put(incoming)
+      })
+    } else if (collection === 'bookmarks' || collection === 'notes' || collection === 'pdfAnnotations') {
+      const table = db.table<BookmarkRecord | NoteRecord | PdfAnnotation, string>(collection)
+      const records = value as Array<BookmarkRecord | NoteRecord | PdfAnnotation>
+      if (!records.length) return
+      await db.transaction('rw', table, async () => {
+        const current = await table.bulkGet(records.map(record => record.id))
+        await table.bulkPut(mergeRelated(current.filter(record => record !== undefined), records))
+      })
+    }
+  }
+
   static async importAllData(data: string): Promise<void> {
     await this.initialize()
     if (this.useOPFS) return await opfs.importAllData(data)
@@ -250,12 +267,10 @@ export class StorageService {
         const { id, ...value } = parsed
         await db.parsedBooks.put({ ...value, bookId: id })
       }
-      for (const bookmark of Object.values(importData.bookmarks).flat()) await db.bookmarks.put(bookmark)
-      for (const note of Object.values(importData.notes).flat()) await db.notes.put(note)
-      for (const progress of Object.values(importData.progress)) await db.progress.put(progress)
       if (importData.settings) await db.settings.put({ ...importData.settings, key: 'reader' })
-      for (const annotation of Object.values(importData.pdfAnnotations).flat()) await db.pdfAnnotations.put(annotation)
-      for (const file of Object.values(importData.pdfAnnotationFiles)) await db.pdfAnnotationFiles.put(file)
+      for (const collection of ['bookmarks', 'notes', 'progress', 'pdfAnnotations', 'pdfAnnotationFiles'] as const) {
+        for (const [id, value] of Object.entries(importData[collection])) await this.mergeDatabaseRecord(collection, id, value)
+      }
     })
   }
 
@@ -343,13 +358,30 @@ export class StorageService {
     return (await this.getBooksPage(offset, limit)).books
   }
 
+  private static async sharesPdf(fileId: string, excludedId: string): Promise<boolean> {
+    if (!this.useOPFS) {
+      return !!await db.books.where('format').equals('pdf')
+        .filter(book => book.id !== excludedId && getPdfFileId(book.rawFile) === fileId).first()
+    }
+    for (const book of await this.getBookIndex(true)) {
+      if (book.format !== 'pdf' || book.id === excludedId) continue
+      const raw = await opfs.readBlob(['books'], `${book.id}_raw`)
+      if (raw && getPdfFileId(await raw.slice(0, 1024 * 1024).arrayBuffer()) === fileId) return true
+    }
+    return false
+  }
+
   static async deleteBook(id: string): Promise<void> {
     await this.initialize()
     const book = await this.getBook(id)
     const pdfFileId = book?.format === 'pdf' && book.rawFile instanceof ArrayBuffer
       ? getPdfFileId(book.rawFile)
       : undefined
+    const profileId = this.profileId
+    if (pdfFileId) await flushAnnotationWrites()
+    let removedInk = false
     if (this.useOPFS) {
+      const shared = pdfFileId && await this.sharesPdf(pdfFileId, id)
       await opfs.deleteFile(['books'], `${id}.json`)
       await opfs.deleteFile(['books'], `${id}_raw`)
       await opfs.deleteFile(['books'], `${id}_cover`)
@@ -357,8 +389,11 @@ export class StorageService {
       await opfs.deleteFile(['bookmarks'], `${id}.json`)
       await opfs.deleteFile(['notes'], `${id}.json`)
       await opfs.deleteFile(['progress'], `${id}.json`)
-      await opfs.deleteFile(['pdf-annotations'], `${id}.json`)
-      if (pdfFileId && pdfFileId !== id) await opfs.deleteFile(['pdf-annotations'], `${pdfFileId}.json`)
+      if (pdfFileId !== id) await opfs.deleteFile(['pdf-annotations'], `${id}.json`)
+      if (pdfFileId && !shared) {
+        await opfs.deleteFile(['pdf-annotations'], `${pdfFileId}.json`)
+        removedInk = true
+      }
     } else {
       await db.transaction('rw', [db.books, db.parsedBooks, db.bookmarks, db.notes, db.progress, db.pdfAnnotations, db.pdfAnnotationFiles], async () => {
         await db.books.delete(id)
@@ -367,9 +402,13 @@ export class StorageService {
         await db.notes.where('bookId').equals(id).delete()
         await db.progress.where('bookId').equals(id).delete()
         await db.pdfAnnotations.where('bookId').equals(id).delete()
-        if (pdfFileId) await db.pdfAnnotationFiles.delete(pdfFileId)
+        if (pdfFileId && !await this.sharesPdf(pdfFileId, id)) {
+          await db.pdfAnnotationFiles.delete(pdfFileId)
+          removedInk = true
+        }
       })
     }
+    if (pdfFileId && removedInk) forgetAnnotations(pdfFileId, profileId)
   }
 
   static async saveParsedBook(bookId: string, parsed: ParsedBook): Promise<void> {

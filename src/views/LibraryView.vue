@@ -106,7 +106,7 @@
               </div>
             </label>
           </fieldset>
-          <p v-if="clearError" class="clear-error" role="alert">{{ clearError }}</p>
+          <p v-if="clearError" class="clear-error" role="alert">{{ t(clearError) }}</p>
           <div class="modal-actions">
             <button class="modal-btn cancel" :disabled="isClearing" @click="closeClearModal">{{ t('取消') }}</button>
             <button class="modal-btn confirm" :disabled="!hasClearSelection || isClearing" @click="executeClear">{{ isClearing ? t('正在清除…') : t('确认清除') }}</button>
@@ -121,6 +121,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLibraryStore } from '@/stores/library'
+import { useReaderStore } from '@/stores/reader'
 import { StorageService } from '@/services/StorageService'
 import { FormatParserService } from '@/services/FormatParserService'
 import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
@@ -136,6 +137,7 @@ interface BookWithProgress extends BookRecord {
 const router = useRouter()
 const { t } = useLocale()
 const libraryStore = useLibraryStore()
+const readerStore = useReaderStore()
 
 const importingBooks = computed(() => libraryStore.importingBooks)
 const hasBooks = computed(() => libraryStore.books.length > 0)
@@ -182,7 +184,7 @@ async function importFiles(files: File[]) {
     const format = FormatParserService.getFormat(file.name)
 
     if (!FormatParserService.supportsFormat(format)) {
-      alert(`不支持的文件格式：${file.name}`)
+      alert(t('不支持的文件格式：{name}', { name: file.name }))
       continue
     }
 
@@ -225,7 +227,7 @@ async function importFiles(files: File[]) {
     } catch (error) {
       libraryStore.removeImportingBook(importId)
       console.error('[Upload] Error importing file:', error)
-      alert(`解析文件失败：${file.name}\n${(error as Error).message}`)
+      alert(t('解析文件失败：{name}\n{error}', { name: file.name, error: (error as Error).message }))
     }
   }
 }
@@ -309,7 +311,10 @@ async function executeClear() {
     if (clearOptions.bookmarks) await StorageService.clearBookmarks()
     if (clearOptions.notes) await StorageService.clearNotes()
     if (clearOptions.progress) await StorageService.clearProgress()
-    if (clearOptions.settings) await StorageService.clearSettings()
+    if (clearOptions.settings) {
+      await StorageService.clearSettings()
+      readerStore.resetSettings()
+    }
 
     await Promise.all([loadBooks(), loadTotalReadingTime()])
     showClearModal.value = false

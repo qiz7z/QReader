@@ -1,6 +1,30 @@
 import type { BookRecord, ParsedBook, BookmarkRecord, NoteRecord, ProgressRecord, ReaderSettings, PdfAnnotation } from '@/types'
 import type { AnnotationData } from '@/utils/annotationStorage'
 
+type RelatedRecord = BookmarkRecord | NoteRecord | PdfAnnotation
+
+/** A backup is merged into the current library. On equal timestamps keep local edits. */
+export function mergeRelated<T extends RelatedRecord>(existing: T[], incoming: T[]): T[] {
+  const result = new Map(existing.map(item => [String(item.id), item]))
+  for (const item of incoming) {
+    const key = String(item.id)
+    const previous = result.get(key)
+    if (previous && previous.bookId !== item.bookId) throw new Error('备份记录与其他书籍的标识冲突')
+    if (!previous || recordTime(item) > recordTime(previous)) result.set(key, item)
+  }
+  return [...result.values()]
+}
+
+function recordTime(record: RelatedRecord) {
+  return ('updatedAt' in record ? record.updatedAt : undefined) ?? record.createdAt ?? 0
+}
+
+export function mergeProgress(current: ProgressRecord | undefined, incoming: ProgressRecord): ProgressRecord {
+  if (!current) return incoming
+  const latest = (incoming.updatedAt ?? 0) > (current.updatedAt ?? 0) ? incoming : current
+  return { ...latest, readingTime: Math.max(current.readingTime ?? 0, incoming.readingTime ?? 0) }
+}
+
 /** One wire format for both OPFS and IndexedDB. Version 1 backups remain readable. */
 export interface BackupData {
   version: number

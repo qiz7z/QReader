@@ -36,9 +36,11 @@ import { useLibraryStore } from '@/stores/library'
 import { FormatParserService } from '@/services/FormatParserService'
 import { StorageService } from '@/services/StorageService'
 import type { BookRecord } from '@/types'
+import { useLocale } from '@/utils/i18n'
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
+const { t } = useLocale()
 
 const emit = defineEmits<{
   (e: 'book-imported', book: BookRecord): void
@@ -73,7 +75,7 @@ async function importFiles(files: File[]) {
     const format = FormatParserService.getFormat(file.name)
 
     if (!FormatParserService.supportsFormat(format)) {
-      alert(`不支持的文件格式：${file.name}`)
+      alert(t('不支持的文件格式：{name}', { name: file.name }))
       continue
     }
 
@@ -122,7 +124,7 @@ async function importFiles(files: File[]) {
     } catch (error) {
       libraryStore.removeImportingBook(importId)
       console.error('[Upload] Error importing file:', error)
-      alert(`解析文件失败：${file.name}\n${(error as Error).message}`)
+      alert(t('解析文件失败：{name}\n{error}', { name: file.name, error: (error as Error).message }))
     }
   }
 }

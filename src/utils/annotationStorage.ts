@@ -54,6 +54,16 @@ function getScope(fileId: string) {
   return { profileId, key: `${profileId}\0${fileId}` }
 }
 
+/** Forget a removed PDF only once the last reference in this profile is gone. */
+export function forgetAnnotations(fileId: string, profileId: string) {
+  const key = `${profileId}\0${fileId}`
+  memoryCache.delete(key)
+  fileNameCache.delete(key)
+  failedWrites.delete(key)
+  const legacy = LEGACY_PREFIX + fileId
+  try { localStorage.removeItem(profileId === 'default' ? legacy : `${profileId}:${legacy}`) } catch {}
+}
+
 function copyAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
   return annotations.map(annotation => ({ ...annotation, points: annotation.points?.map(point => ({ ...point })) }))
 }

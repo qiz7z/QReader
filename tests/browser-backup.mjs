@@ -30,6 +30,18 @@ try {
   assert.ok(download.suggestedFilename().endsWith('.qreader'))
   const bytes = await readFile(await download.path())
   assert.ok(bytes.subarray(0, 17).toString().startsWith('QREADER-BACKUP-3\n'))
+  await page.evaluate(async () => {
+    const { StorageService: storage } = await import('/src/services/StorageService.ts')
+    const [{ id: bookId }] = await storage.getBookIndex()
+    const backup = await storage.exportBackup()
+    const snapshot = new Blob([await backup.arrayBuffer()])
+    await storage.addBookmark({ bookId, title: 'after backup', createdAt: 1 })
+    await storage.addNote({ bookId, note: 'after backup', createdAt: 1 })
+    await storage.importBackup(snapshot)
+    if ((await storage.getNotes(bookId)).length !== 1 || (await storage.getBookmarks(bookId)).length !== 1) {
+      throw new Error('Empty backup lists must not clear newer local records')
+    }
+  })
   await page.evaluate(async () => (await import('/src/services/StorageService.ts')).StorageService.clearAllData())
   const restored = page.waitForEvent('dialog', { predicate: dialog => dialog.message().includes('数据导入成功') })
   const reloaded = page.waitForEvent('load')

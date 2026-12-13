@@ -24,7 +24,10 @@ export async function parsePDF(file: File, arrayBuffer: ArrayBuffer): Promise<Pa
       // 获取大纲条目对应的页码
       if (item.dest) {
         try {
-          const dest = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : await pdf.getDestination(item.dest as any)
+          // PDF.js returns named destinations as a string, but explicit
+          // destinations are already arrays. Calling getDestination() for an
+          // array makes PDF.js reject it as an invalid destination request.
+          const dest = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest
           if (dest && dest[0]) {
             const pageIndex = await pdf.getPageIndex(dest[0])
             pageNum = pageIndex + 1

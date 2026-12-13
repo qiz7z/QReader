@@ -145,6 +145,17 @@ test('deleting a PDF book removes both legacy and hash-keyed annotation records'
   assert.equal(await db.pdfAnnotations.where('bookId').equals('book-1').count(), 0)
 })
 
+test('deleting one copy keeps shared PDF ink, deleting the last clears disk and cache', async () => {
+  await db.books.bulkPut([book(), book('copy')])
+  const id = getPdfFileId(raw())
+  saveAnnotations(id, 'sample.pdf', drawing(id).annotations)
+  await StorageService.deleteBook('book-1')
+  assert.equal((await db.pdfAnnotationFiles.get(id)).annotations.length, 1)
+  await StorageService.deleteBook('copy')
+  assert.equal(await db.pdfAnnotationFiles.get(id), undefined)
+  assert.deepEqual(await loadAnnotationsAsync(id), [])
+})
+
 test('version 1 OPFS and IndexedDB shapes decode into the same backup schema', () => {
   const item = { ...book(), rawFile: [...new Uint8Array(raw())], cover: null }
   for (const books of [[item], { 'book-1': item }]) {
@@ -298,6 +309,35 @@ test('library pagination loads only the current page covers and searches the who
     assert.equal(searched.books[0].id, 'page-74')
   } finally { StorageService.getBookCover = original }
 })
+
+for (const backend of ['OPFS', 'IndexedDB']) {
+  for (const format of ['archive', 'legacy']) {
+    test(`${backend} merges ${format} without rolling back local notes, bookmarks or progress`, async t => {
+      await seed()
+      await db.pdfAnnotationFiles.put(drawing())
+      const saved = format === 'archive' ? await StorageService.exportBackup() : await StorageService.getAllDataExport()
+      await db.deleteAllData()
+      if (backend === 'OPFS') {
+        const target = new MemoryOPFS()
+        for (const method of ['writeJSON', 'readJSON', 'fileExists', 'writeBinary', 'listDirectory', 'importAllData']) {
+          t.mock.method(opfs, method, target[method].bind(target))
+        }
+        Object.assign(StorageService, { useOPFS: true })
+      }
+      await StorageService.importBackup(saved)
+      await StorageService.updateNote('note-original', { note: 'edited', updatedAt: 10 })
+      await StorageService.addNote({ bookId: 'book-1', note: 'new', createdAt: 11 })
+      await StorageService.addBookmark({ bookId: 'book-1', title: 'new', createdAt: 12 })
+      await StorageService.saveProgress({ bookId: 'book-1', position: 0.9, readingTime: 240, updatedAt: 11 })
+      await StorageService.saveAnnotationFile({ ...drawing(), annotations: [], lastModified: 11 })
+      await StorageService.importBackup(saved)
+      assert.deepEqual((await StorageService.getNotes('book-1')).map(x => x.note).sort(), ['edited', 'new'])
+      assert.equal((await StorageService.getBookmarks('book-1')).length, 2)
+      assert.equal((await StorageService.getProgress('book-1')).readingTime, 240)
+      assert.equal((await StorageService.getAnnotationFile('pdf-hash')).annotations.length, 0)
+    })
+  }
+}
 
 test('binary archives round-trip books and standalone PDF drawings through both storage backends', async () => {
   await seed()

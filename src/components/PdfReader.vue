@@ -1,7 +1,13 @@
 <template>
-  <div class="pdf-reader">
-    <div v-if="loading" class="loading">正在加载 PDF...</div>
-    <div v-else-if="error" class="error">{{ error }}</div>
+  <div class="pdf-reader" :aria-busy="loading">
+    <div v-if="loading" class="loading" role="status" aria-live="polite">
+      <span class="loading-spinner" aria-hidden="true"></span>
+      <span>{{ t('正在加载 PDF...') }}</span>
+    </div>
+    <div v-else-if="error" class="error" role="alert">
+      <p>{{ error }}</p>
+      <button type="button" @click="loadPDF">{{ t('重试') }}</button>
+    </div>
     <div v-else class="pdf-document">
       <div ref="pagesWrapperRef" class="pdf-pages-wrapper" @scroll.passive="onScroll">
         <div ref="pagesElRef" class="pdf-pages" :style="{ height: `${layoutHeight}px` }">
@@ -40,6 +46,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 import type { PdfAnnotation, Point } from '@/utils/annotationStorage'
 import { pageOffsets, pageAtOffset } from '@/utils/pdfPageLayout'
 import { strokeHitsSweep, strokeIntersectsPolygon } from '@/utils/pdfAnnotationGeometry'
+import { useLocale } from '@/utils/i18n'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
 
@@ -58,6 +65,7 @@ const props = defineProps<{
   highlighterMode?: boolean // 荧光笔模式
   highlighterWidth?: number // 荧光笔宽度
 }>()
+const { t } = useLocale()
 
 const emit = defineEmits<{
   (e: 'annotations-change', annotations: PdfAnnotation[]): void
@@ -563,7 +571,7 @@ async function loadPDF() {
     emit('ready', input)
   } catch (err: any) {
     if (generation !== pdfLoadGeneration) return
-    error.value = '加载失败：' + (err?.message || String(err))
+    error.value = t('加载失败：{error}', { error: err?.message || String(err) })
     loading.value = false
   }
 }
@@ -654,11 +662,28 @@ defineExpose({
 
 .loading, .error {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 12px;
   height: 200px;
   color: #8b5a2b;
 }
+
+.loading-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: pdf-loading-spin 700ms linear infinite;
+}
+
+.error p { margin: 0; text-align: center; }
+.error button { min-height: 40px; padding: 0 16px; border: 1px solid currentColor; border-radius: 6px; color: inherit; background: transparent; cursor: pointer; }
+.error button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@keyframes pdf-loading-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
 
 .error {
   color: #c62828;

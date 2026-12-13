@@ -70,7 +70,7 @@ QReader is a local-first ebook reader available as a browser app and a Windows x
 - **Local Offline Engine**: Built-in sherpa-onnx neural voices (MeloTTS 170MB / Kokoro 365MB·100 voices), fully offline; one-click voice pack download in the panel with system proxy support
 - **Smart Fallback**: Edge failure auto-switches to local offline with toast notice; if local is unavailable too, session falls back to system voices
 - **Number Reading Preprocessing**: Auto-converts "2026-11-28" style text into proper Chinese readings
-- **Chapter Audio Cache**: Synthesizes the current chapter before playback (3 Edge workers, serial local synthesis), then preloads the next chapter during playback
+- **Chapter Audio Cache**: Synthesizes the current chapter before playback (4 Edge workers, serial local synthesis), then preloads the next chapter during playback
 - **Resource-Saving Synthesis**: Uses at most 2 CPU threads by default and prepares the whole chapter serially; GPU requires detection and manual activation, with VRAM released on disable or after 30 idle seconds
 - **Failed Segment Retry**: Playback waits for the whole chapter; successful audio is preserved so only failed segments need retrying
 - **Ghost Voice Fallback**: System voice failures auto-switch to the browser's default engine
@@ -587,7 +587,7 @@ A: Yes. The Electron version has TTS proxy built-in, no additional configuration
 - **Local Synthesis Serialization**: FIFO synthesis queue; currently defaults to resource-saving CPU with GPU available after detection and manual activation, and waits for the entire chapter before playback
 - **Number Reading Preprocessing**: Auto-converts years/decimals/numerals into Chinese readings
 - **Engine Switch Notice**: Server signals degradation via `X-TTS-Engine` response header, frontend toasts the switch
-- **Chapter Preloading**: Prepares the entire chapter with 3 Edge workers or serial local synthesis, then preloads the next chapter during playback
+- **Chapter Preloading**: Prepares the entire chapter with 4 Edge workers or serial local synthesis, then preloads the next chapter during playback
 - **Failed Segment Retry**: Preserves successful audio and starts playback after failed segments have been retried
 - **Frontend 15s Timeout**: Independent fetch timeout, replacing backend 15s idle wait
 - **Read Aloud Panel Redesign**: Gradient play button + breathing pulse + wave bar animation + status pill

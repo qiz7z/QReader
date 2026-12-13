@@ -33,7 +33,7 @@
               </option>
             </select>
           </div>
-          <p class="settings-feedback" role="status">{{ settingsFeedback }}</p>
+          <p class="settings-feedback" role="status">{{ t(settingsFeedback) }}</p>
           <div class="setting-item">
             <label for="interface-language">{{ t('界面语言') }}</label>
             <select id="interface-language" :value="locale" @change="setLocale(($event.target as HTMLSelectElement).value as 'zh' | 'en')">
@@ -227,6 +227,7 @@ const handleImportData = async (event: Event) => {
 const handleClearAllData = async () => {
   if (confirm(t('确定要清除当前游客的所有数据吗？此操作不可撤销。'))) {
     await StorageService.clearAllData()
+    readerStore.resetSettings()
     settings.value = { ...DEFAULT_SETTINGS }
     alert(t('当前游客的数据已清除'))
     window.location.reload()

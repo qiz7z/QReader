@@ -6,6 +6,7 @@ interface LocalTtsOptions {
   playbackPhase: Ref<PlaybackPhase>
   voicesError: Ref<string>
   notify: (message: string, duration?: number) => void
+  translate: (source: string, values?: Record<string, string | number>) => string
   onInstalled: () => Promise<void>
 }
 export function useLocalTts(options: LocalTtsOptions) {
@@ -74,14 +75,14 @@ export function useLocalTts(options: LocalTtsOptions) {
         if (disposed) return
         if (!localTtsStatus.value?.downloading) {
           if (localTtsStatus.value?.downloadError) {
-            options.notify('离线音色下载未完成，可以重试。', 4000)
+            options.notify(options.translate('离线音色下载未完成，可以重试。'), 4000)
           } else {
-            options.notify('本地语音包安装完成', 3000)
+            options.notify(options.translate('本地语音包安装完成'), 3000)
             await options.onInstalled()
           }
         }
       } catch {
-        if (!disposed) options.voicesError.value = '暂时无法获取下载进度，正在重新连接。'
+        if (!disposed) options.voicesError.value = options.translate('暂时无法获取下载进度，正在重新连接。')
       } finally {
         localStatusPolling = false
         if (!disposed && localTtsStatus.value?.downloading) pollLocalTtsDownload()
@@ -93,14 +94,14 @@ export function useLocalTts(options: LocalTtsOptions) {
     if (options.mobile.value) return
     try {
       const resp = await fetch('http://localhost:3004/api/tts/local/status', { signal: AbortSignal.timeout(3000) })
-      if (!resp.ok) throw new Error('语音服务暂时无法连接')
+      if (!resp.ok) throw new Error(options.translate('语音服务暂时无法连接'))
       const status: LocalTtsStatus = await resp.json()
       if (disposed) return
       localTtsStatus.value = status
       options.voicesError.value = ''
       pollGpuStatus()
       if (status.downloading) pollLocalTtsDownload()
-    } catch { throw new Error('离线音色暂未连接，在线和系统音色仍可选择。') }
+    } catch { throw new Error(options.translate('离线音色暂未连接，在线和系统音色仍可选择。')) }
   }
 
   async function downloadLocalModel(model: 'melo' | 'kokoro') {
@@ -118,14 +119,14 @@ export function useLocalTts(options: LocalTtsOptions) {
         signal: AbortSignal.timeout(10000),
       })
       const r = await resp.json()
-      if (!resp.ok) throw new Error(r.message || '启动下载失败')
-      options.notify(`开始下载${model === 'melo' ? ' MeloTTS' : ' Kokoro'}语音包（约${model === 'melo' ? 170 : 365}MB），完成后自动出现`, 4000)
+      if (!resp.ok) throw new Error(r.message || options.translate('启动下载失败'))
+      options.notify(options.translate('开始下载 {model} 语音包（约 {size} MB），完成后自动出现', { model: model === 'melo' ? 'MeloTTS' : 'Kokoro', size: model === 'melo' ? 170 : 365 }), 4000)
       if (disposed) return
       try {
         await refreshLocalTtsStatus()
         if (!localTtsStatus.value?.downloading) await options.onInstalled()
       } catch {
-        options.voicesError.value = '暂时无法获取下载进度，正在重新连接。'
+        options.voicesError.value = options.translate('暂时无法获取下载进度，正在重新连接。')
         pollLocalTtsDownload()
       }
     } catch (error) {
@@ -135,7 +136,7 @@ export function useLocalTts(options: LocalTtsOptions) {
         localTtsStatus.value.downloadProgress = null
         localTtsStatus.value.downloadError = error instanceof Error ? error.message : '下载失败'
       }
-      options.notify('TTS 代理不可用，无法下载', 3000)
+      options.notify(options.translate('TTS 代理不可用，无法下载'), 3000)
     }
   }
   onScopeDispose(() => {

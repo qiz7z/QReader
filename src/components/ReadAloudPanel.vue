@@ -63,7 +63,7 @@
         </button>
       </div>
       <p v-else class="voice-empty">{{ t(voiceGroup === 'local' ? '还没有安装离线音色，可以在下方添加。' : '暂未发现音色，请刷新后重试。') }}</p>
-      <p v-if="voicesError" class="voice-notice" role="status">{{ voicesError }} <button class="text-button" :disabled="voicesLoading" @click="emit('reload')">{{ t('重试') }}</button></p>
+      <p v-if="voicesError" class="voice-notice" role="status">{{ t(voicesError) }} <button class="text-button" :disabled="voicesLoading" @click="emit('reload')">{{ t('重试') }}</button></p>
       <template v-if="voiceGroup === 'local' && !mobile">
         <div class="compute-options" :aria-busy="gpuBusy">
           <div class="section-heading"><h3>{{ t('合成模式') }}</h3><span>{{ t(localStatus?.gpu?.enabled ? 'GPU 加速' : '省资源 · CPU') }}</span></div>
@@ -73,7 +73,7 @@
             <button type="button" :disabled="gpuBusy" @click="emit('gpuDetect')">{{ gpuBusy && !localStatus?.gpu?.enabled ? t('正在处理…') : t('检测 GPU') }}</button>
             <button v-if="localStatus?.gpu?.available || localStatus?.gpu?.enabled" type="button" :aria-pressed="!!localStatus?.gpu?.enabled" :disabled="(gpuBusy && localStatus?.gpu?.phase !== 'starting') || !['idle', 'error'].includes(phase)" @click="emit('gpuToggle', localStatus?.gpu?.phase === 'starting' ? false : !localStatus?.gpu?.enabled)">{{ t(localStatus?.gpu?.phase === 'starting' ? '取消 GPU 准备' : localStatus?.gpu?.enabled ? '关闭 GPU' : '使用 GPU') }}</button>
           </div>
-          <p role="status">{{ gpuError || localStatus?.gpu?.reason || t('GPU 默认关闭；检测不会启动合成或占用显存。') }}</p>
+          <p role="status">{{ t(gpuError || localStatus?.gpu?.reason || 'GPU 默认关闭；检测不会启动合成或占用显存。') }}</p>
           <p v-if="localStatus?.gpu?.available && !localStatus.gpu.enabled">{{ t('按需开启会增加显存、耗电和风扇噪声。空闲 30 秒后自动关闭；下次启动仍默认关闭。') }}</p>
           <p v-if="!['idle', 'error'].includes(phase)">{{ t('停止朗读后可以切换合成模式。') }}</p>
         </div>

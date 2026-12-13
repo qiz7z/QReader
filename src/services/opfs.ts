@@ -1,5 +1,5 @@
 import type { BookRecord, BookmarkRecord, NoteRecord, PdfAnnotation, ProgressRecord, ReaderSettings, ParsedBook } from '@/types'
-import { backupBlob, emptyBackup, parseBackup } from './backup'
+import { backupBlob, emptyBackup, mergeProgress, mergeRelated, parseBackup } from './backup'
 import type { AnnotationData } from '@/utils/annotationStorage'
 
 // The legacy/default profile lives at the origin root, beside other profiles.
@@ -246,6 +246,24 @@ export class OPFSStorage {
     return backupBlob(exportData)
   }
 
+  async mergeBackupRecord(collection: string, id: string, value: unknown): Promise<void> {
+    const dir = collection === 'pdfAnnotations' || collection === 'pdfAnnotationFiles' ? 'pdf-annotations' : collection
+    const name = `${id}.json`
+    const current = await this.readJSON<unknown>([dir], name)
+    if (current == null && await this.fileExists([dir], name)) throw new Error('现有数据损坏，无法安全合并')
+    if (collection === 'progress') {
+      value = mergeProgress(current as ProgressRecord | undefined, value as ProgressRecord)
+    } else if (collection === 'pdfAnnotationFiles') {
+      if (current && !Array.isArray((current as AnnotationData).annotations)) throw new Error('PDF 标注格式不匹配')
+      if (current && (current as AnnotationData).lastModified >= (value as AnnotationData).lastModified) return
+    } else {
+      if (!Array.isArray(value) || (current != null && !Array.isArray(current))) throw new Error('备份记录格式不匹配')
+      if (!value.length) return
+      value = mergeRelated(current ?? [], value)
+    }
+    await this.writeJSON([dir], name, value)
+  }
+
   async importAllData(data: string): Promise<void> {
     await this.ensureInitialized()
     if (!this.root || !this.isAvailable) throw new Error('[OPFS] Not available')
@@ -271,23 +289,8 @@ export class OPFSStorage {
       await this.writeJSON(['books'], `${bookId}_parsed.json`, parsedData)
     }
 
-    for (const [bookId, bookmarks] of Object.entries<any>(importData.bookmarks || {})) {
-      await this.writeJSON(['bookmarks'], `${bookId}.json`, bookmarks)
-    }
-
-    for (const [bookId, notes] of Object.entries<any>(importData.notes || {})) {
-      await this.writeJSON(['notes'], `${bookId}.json`, notes)
-    }
-
-    for (const [bookId, progress] of Object.entries<any>(importData.progress || {})) {
-      await this.writeJSON(['progress'], `${bookId}.json`, progress)
-    }
-
-    for (const [bookId, annotations] of Object.entries<any>(importData.pdfAnnotations || {})) {
-      await this.writeJSON(['pdf-annotations'], `${bookId}.json`, annotations)
-    }
-    for (const [fileId, annotations] of Object.entries(importData.pdfAnnotationFiles)) {
-      await this.writeJSON(['pdf-annotations'], `${fileId}.json`, annotations)
+    for (const collection of ['bookmarks', 'notes', 'progress', 'pdfAnnotations', 'pdfAnnotationFiles'] as const) {
+      for (const [id, value] of Object.entries(importData[collection])) await this.mergeBackupRecord(collection, id, value)
     }
   }
 
