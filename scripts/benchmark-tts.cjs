@@ -10,6 +10,7 @@ const sherpa = addon ? { OfflineTts: class {
   generateAsync(request) { return addon.offlineTtsGenerateAsync(this.handle, request) }
 } } : require('sherpa-onnx-node')
 const { modelsRoot } = require('../server/local-tts.cjs')
+const { kokoroLexicon } = require('../server/kokoro-lexicon.cjs')
 
 async function main() {
   const [name = 'melo', threads = '6', provider = 'cpu', layout = 'nested', segments = '1'] = process.argv.slice(2)
@@ -21,7 +22,7 @@ async function main() {
   const dir = path.join(modelsRoot(), name === 'melo' ? 'vits-melo-tts-zh_en' : 'kokoro-multi-lang-v1_1')
   const model = name === 'melo'
     ? { vits: { model: path.join(dir, 'model.onnx'), lexicon: path.join(dir, 'lexicon.txt'), dictDir: path.join(dir, 'dict'), tokens: path.join(dir, 'tokens.txt') } }
-    : { kokoro: { model: path.join(dir, 'model.onnx'), voices: path.join(dir, 'voices.bin'), tokens: path.join(dir, 'tokens.txt'), dictDir: path.join(dir, 'dict'), lexicon: path.join(dir, 'lexicon-zh.txt') } }
+    : { kokoro: { model: path.join(dir, 'model.onnx'), voices: path.join(dir, 'voices.bin'), tokens: path.join(dir, 'tokens.txt'), dictDir: path.join(dir, 'dict'), lexicon: kokoroLexicon(dir) } }
   const settings = { numThreads: Number(threads), provider, debug: 0 }
   const config = layout === 'legacy' ? { model, ...settings } : { model: { ...model, ...settings } }
   const loaded = performance.now()

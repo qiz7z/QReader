@@ -631,6 +631,7 @@ import {
 } from '@/utils/annotationStorage'
 import { sanitizeBookHtml } from '@/utils/sanitize'
 import { ttsFetch } from '@/services/ttsClient'
+import { playChapter, warmChapterAudioContext } from '@/services/chapterPlayer'
 import { useReadingTime } from '@/composables/useReadingTime'
 import { useLocalTts } from '@/composables/useLocalTts'
 import { profileStorageKey } from '@/services/GuestService'
@@ -1863,9 +1864,13 @@ let pendingReadAloudGeneration: number | null = null
 
 // ---- Edge TTS 引擎 ----
 
+let chapterPlayer: ReturnType<typeof playChapter> | null = null
+let useMediaElement = false
 let currentAudio: HTMLAudioElement | null = null
 
 function releaseCurrentAudio() {
+  chapterPlayer?.stop()
+  chapterPlayer = null
   if (currentAudio) {
     currentAudio.onplay = null
     currentAudio.onended = null
@@ -2200,18 +2205,56 @@ async function startNextChapterPreload(chapter: number) {
   showTtsToast(t(complete ? '下一章「{title}」音频已就绪' : '下一章「{title}」已准备部分音频', { title }), 3000)
 }
 
+function markPlaying(index: number) {
+  isReadAloudPlaying.value = true
+  playbackPhase.value = 'playing'
+  playbackError.value = ''
+  ttsState = 'playing'
+  currentSentenceIndex.value = index
+  scrollToSentence(index)
+}
+
+// 在线与离线音频都从整章缓存播放。兼容模式沿用逐段播放、失败重试和降级。
 async function playEdgeSentence(index: number) {
   const gen = ttsGeneration
   if (ttsAbort?.signal.aborted) return
+  const paragraphs = sentences.value
+  while (index < paragraphs.length && !paragraphs[index].replace(/<[^>]*>/g, ' ').trim()) index++
   if (index >= sentences.value.length) { tryNextChapter(); return }
 
   const text = sentences.value[index].replace(/<[^>]*>/g, ' ').trim()
-  if (!text) { advanceToNext(index); return }
-
   releaseCurrentAudio()
+  ttsState = 'playing'
   playbackPhase.value = 'buffering'
   isReadAloudPlaying.value = false
   currentSentenceIndex.value = index
+
+  if (!useMediaElement && chapterBuffer.value?.phase === 'complete' && typeof AudioContext !== 'undefined') {
+    try {
+      chapterPlayer = playChapter({
+        start: index, count: paragraphs.length, rate: speechRate.value,
+        segment: i => {
+          const blob = audioCache.get(i)?.blob
+          if (blob) return { blob, text: paragraphs[i].replace(/<[^>]*>/g, ' ').trim() }
+        },
+        onPlaying: i => { if (gen === ttsGeneration) markPlaying(i) },
+        onEnd: () => {
+          if (gen !== ttsGeneration) return
+          chapterPlayer = null
+          tryNextChapter()
+        },
+        onFallback: i => {
+          if (gen !== ttsGeneration) return
+          useMediaElement = true
+          void playEdgeSentence(i)
+        },
+      })
+      return
+    } catch {
+      // 浏览器可能拒绝创建 AudioContext，保留原有播放路径。
+      useMediaElement = true
+    }
+  }
 
   // 优先用缓存命中；否则现场合成
   let url: string
@@ -2256,22 +2299,16 @@ async function playEdgeSentence(index: number) {
   currentAudio = audio
 
   audio.onplay = () => {
-    if (gen !== ttsGeneration) return
-    isReadAloudPlaying.value = true
-    playbackPhase.value = 'playing'
-    playbackError.value = ''
-    ttsState = 'playing'
-    currentSentenceIndex.value = index
-    scrollToSentence(index)
+    if (gen === ttsGeneration && currentAudio === audio) markPlaying(index)
   }
   audio.onended = () => {
-    if (gen !== ttsGeneration) return
+    if (gen !== ttsGeneration || currentAudio !== audio) return
     if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     advanceToNext(index)
   }
   audio.onerror = () => {
-    if (gen !== ttsGeneration) return
+    if (gen !== ttsGeneration || currentAudio !== audio) return
     if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     console.warn(`[TTS] 第${index}句音频播放失败`)
@@ -2279,7 +2316,7 @@ async function playEdgeSentence(index: number) {
   }
 
   audio.play().catch(() => {
-    if (gen !== ttsGeneration) return
+    if (gen !== ttsGeneration || currentAudio !== audio) return
     if (!chapterCachedUrl) URL.revokeObjectURL(url)
     currentAudio = null
     handleEdgeError(index)
@@ -2494,6 +2531,7 @@ function stopReadAloud(keepNextCache = false, keepAudioCache = false) {
   retryMap.clear()
   cancelChapterLoad()
   if (!keepNextCache) {
+    useMediaElement = false
     cancelNextPreload()
     forceSpeechFallback.value = false
     lastServerErrorCode = ''
@@ -2514,6 +2552,7 @@ async function startReadAloud(startIndex: number, skipVoiceLoad = false) {
   const retryingChapter = chapterBuffer.value?.phase === 'error'
   // keepNextCache=true：下一章预载缓存需要存活，紧随其后的 promote 会并入新章
   stopReadAloud(true, retryingChapter)
+  if (ttsEngine.value === 'edge' && !useMediaElement) warmChapterAudioContext()
   const gen = ttsGeneration
   pendingReadAloudGeneration = gen
   playbackPhase.value = 'starting'
@@ -2589,7 +2628,8 @@ function pauseReadAloud() {
   playbackPhase.value = 'paused'
   isReadAloudPlaying.value = false
   if (ttsEngine.value === 'edge') {
-    if (currentAudio && !currentAudio.paused) currentAudio.pause()
+    if (chapterPlayer) chapterPlayer.pause()
+    else if (currentAudio && !currentAudio.paused) currentAudio.pause()
   } else {
     window.speechSynthesis?.pause()
   }
@@ -2599,8 +2639,11 @@ function resumeReadAloud() {
   const idx = currentSentenceIndex.value
   playbackPhase.value = 'buffering'
   if (ttsEngine.value === 'edge') {
-    if (currentAudio && currentAudio.paused) {
-      currentAudio.play().catch(() => { playEdgeSentence(idx) })
+    if (chapterPlayer) {
+      void chapterPlayer.resume()
+    } else if (currentAudio && currentAudio.paused) {
+      const audio = currentAudio
+      audio.play().catch(() => { if (currentAudio === audio) void playEdgeSentence(idx) })
     } else {
       playEdgeSentence(idx)
     }

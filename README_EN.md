@@ -71,6 +71,8 @@ QReader is a local-first ebook reader available as a browser app and a Windows x
 - **Smart Fallback**: Edge failure auto-switches to local offline with toast notice; if local is unavailable too, session falls back to system voices
 - **Number Reading Preprocessing**: Auto-converts "2026-11-28" style text into proper Chinese readings
 - **Chapter Audio Cache**: Synthesizes the current chapter before playback (4 Edge workers, serial local synthesis), then preloads the next chapter during playback
+- **Continuous Audio Playback**: Online and offline voices share a Web Audio clock. Up to three paragraphs are queued, with scheduling paused once the queue reaches 45 seconds. Excess silence is trimmed and the 300 ms paragraph pause adjusts to reading speed.
+- **Bilingual Kokoro**: Uses the voice pack's Chinese and English dictionaries. Unlisted English names are split into familiar words where possible, with remaining letters spelled out.
 - **Resource-Saving Synthesis**: Uses at most 2 CPU threads by default and prepares the whole chapter serially; GPU requires detection and manual activation, with VRAM released on disable or after 30 idle seconds
 - **Failed Segment Retry**: Playback waits for the whole chapter; successful audio is preserved so only failed segments need retrying
 - **Ghost Voice Fallback**: System voice failures auto-switch to the browser's default engine

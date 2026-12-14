@@ -58,6 +58,41 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => {
     window.__audioStarts = 0
+    window.__audioContexts = []
+    window.__scheduledAudioSources = []
+    window.__installFakeAudioContext = () => {
+      class FakeSource {
+        buffer = null
+        onended = null
+        start(when, offset, duration) {
+          this.when = when
+          this.offset = offset
+          this.duration = duration
+          window.__scheduledAudioSources.push(this)
+          window.__audioStarts++
+        }
+        stop() { this.stopped = true }
+        connect() {}
+        disconnect() {}
+        finish() { this.finished = true; this.onended?.() }
+      }
+      window.AudioContext = class {
+        state = 'running'
+        destination = {}
+        started = performance.now()
+        constructor() { window.__audioContexts.push(this) }
+        get currentTime() { return (performance.now() - this.started) / 1000 }
+        async resume() { this.state = 'running' }
+        async suspend() { this.state = 'suspended' }
+        async close() { this.state = 'closed' }
+        async decodeAudioData() {
+          const samples = new Float32Array(100)
+          samples.fill(0.01, 20, 80)
+          return { length: samples.length, sampleRate: 1000, numberOfChannels: 1, duration: 0.1, getChannelData: () => samples }
+        }
+        createBufferSource() { return new FakeSource() }
+      }
+    }
     window.__speechMode = 'fail'
     window.__speechCalls = []
     class FakeAudio {
@@ -111,6 +146,7 @@ try {
       await page.screenshot({ path: resolve(process.env.QREADER_TTS_SCREENSHOT_DIR, name + '.png') })
     }
   }
+  await page.evaluate(() => window.__installFakeAudioContext())
   await panel.getByRole('button', { name: '开始朗读', exact: true }).click()
   await waitJobs(1)
   await panel.getByRole('progressbar', { name: '整章音频加载进度' }).waitFor()
@@ -137,13 +173,15 @@ try {
     await page.waitForTimeout(40)
   }
   await panel.getByRole('button', { name: '暂停朗读', exact: true }).waitFor()
-  assert.equal(await page.evaluate(() => window.__audioStarts), 1, 'Playback starts after all chapter requests have completed')
+  assert.equal(await page.evaluate(() => window.__audioStarts), 3, 'The chapter player schedules three short decoded paragraphs after the whole chapter is ready')
+  assert.equal(await page.evaluate(() => window.__audioContexts.length), 1, 'One audio clock is shared across consecutive paragraphs')
   assert.equal(requestedTexts.length - chapterRequestStart, chapterTotal, 'Every paragraph in the chapter is synthesized before playback starts')
   await panel.getByText('本章音频已就绪', { exact: true }).waitFor()
   assert.equal(await panel.getByRole('progressbar', { name: '整章音频加载进度' }).getAttribute('value'), String(chapterTotal))
   await snapshot('tts-playing')
   const requestsBeforeNext = requestedTexts.length
-  await page.evaluate(() => window.__currentAudio.onended())
+  await page.evaluate(() => window.__scheduledAudioSources[0].finish())
+  await page.waitForFunction(() => window.__scheduledAudioSources.length === 4)
   await page.waitForTimeout(150)
   assert.equal(requestedTexts.length, requestsBeforeNext, 'Playback reuses the prepared full-chapter cache without resynthesizing')
   await panel.getByRole('button', { name: '暂停朗读', exact: true }).waitFor()
@@ -152,9 +190,10 @@ try {
   await panel.getByRole('button', { name: '继续朗读', exact: true }).click()
   await panel.getByRole('button', { name: '暂停朗读', exact: true }).waitFor()
   await panel.getByRole('button', { name: '停止朗读', exact: true }).click()
+  assert.equal(await page.evaluate(() => window.__scheduledAudioSources.every(source => source.stopped || source.finished)), true, 'Stopping cancels every scheduled audio segment')
   releaseJobs()
   await page.waitForTimeout(100)
-  console.log('PASS: full chapter is ready before playback; cached playback supports pause/resume')
+  console.log('PASS: full chapter stays preloaded; one bounded Web Audio clock smooths transitions and supports pause/resume')
 
   mode = 'partial-fail'
   const audioStartsBeforeFailure = await page.evaluate(() => window.__audioStarts)
@@ -174,7 +213,7 @@ try {
   assert.equal(jobs.length, 1, 'Retry only requests the previously failed paragraph')
   jobs.shift().release()
   await panel.getByRole('button', { name: '暂停朗读', exact: true }).waitFor()
-  assert.equal(await page.evaluate(() => window.__audioStarts), audioStartsBeforeFailure + 1, 'Playback begins once the missing segment has been retried')
+  assert.equal(await page.evaluate(() => window.__audioStarts), audioStartsBeforeFailure + 3, 'Playback queues the current and next two segments after the missing one is retried')
   assert.equal(requestedTexts.filter(text => text.includes('第3段正文')).length, failedTextRequestCount + 1, 'Successful cached segments are not synthesized again during retry')
   await panel.getByRole('button', { name: '停止朗读', exact: true }).click()
   releaseJobs()

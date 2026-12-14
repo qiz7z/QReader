@@ -34,6 +34,7 @@ function harness(t, sherpa = null) {
     console: { log() {}, warn() {}, error() {} },
     require: name => name === 'child_process' ? childProcess
       : name === './gpu-tts.cjs' ? require('../server/gpu-tts.cjs')
+      : name === './kokoro-lexicon.cjs' ? require('../server/kokoro-lexicon.cjs')
       : name === 'sherpa-onnx-node' && sherpa ? sherpa : require(name),
   })
   t.after(() => {
@@ -100,6 +101,44 @@ test('duplicate and repeated requests reuse audio, while speaker and speed chang
   await tts.synthesize('local:kokoro:0', '测试音频', '+20%')
   await tts.synthesize('local:melo', '测试音频')
   assert.equal(calls.length, 4)
+})
+
+test('Kokoro keeps known English, splits compounds, and spells unknown names without changing Melo input', async t => {
+  const configs = []
+  const requests = []
+  const { tts, root } = harness(t, { OfflineTts: class {
+    constructor(value) { configs.push(value.model) }
+    async generateAsync(request) {
+      requests.push(request)
+      return { samples: new Float32Array(128), sampleRate: 24000 }
+    }
+  } })
+  installFixture(root)
+  const dir = path.join(root, 'kokoro-multi-lang-v1_1')
+  const zh = path.join(dir, 'lexicon-zh.txt')
+  const en = path.join(dir, 'lexicon-us-en.txt')
+  const words = [...'abcdefghijklmnopqrstuvwxyz', 'hello', 'reader', 'read', 'est', "don't", 'micro', 'soft', 'micros', 'oft']
+  fs.writeFileSync(en, words.map(word => word + ' phonemes').join('\r\n'))
+  const text = '你好Hello，QReader / Readest / ZYX / Microsoft，Don’t！'
+  await tts.synthesize('local:kokoro:20', text, '+20%')
+  assert.equal(configs[0].kokoro.lexicon, [zh, en].join(','))
+  assert.equal(requests[0].text, "你好Hello，Q Reader / Read est / z y x / Micro soft，Don't！")
+  assert.equal(requests[0].speed, 1.2)
+  assert.equal(requests[0].sid, 20)
+  await tts.synthesize('local:melo', text)
+  assert.equal(requests[1].text, text)
+})
+
+test('Kokoro can use a British lexicon or spell names on a Chinese-only installation', t => {
+  const { root } = harness(t)
+  const { kokoroLexicon, prepareKokoroText } = require('../server/kokoro-lexicon.cjs')
+  const zh = path.join(root, 'lexicon-zh.txt')
+  assert.equal(kokoroLexicon(root), zh)
+  assert.equal(prepareKokoroText('读ABC。', root), '读诶 比 西。')
+  const gb = path.join(root, 'lexicon-gb-en.txt')
+  fs.writeFileSync(gb, 'colour k\n')
+  assert.equal(kokoroLexicon(root), [zh, gb].join(','))
+  assert.equal(prepareKokoroText('读Colour。', root), '读Colour。')
 })
 
 test('failed synthesis is retriable and does not block subsequent queued requests', async t => {

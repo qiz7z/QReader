@@ -18,6 +18,7 @@ const os = require('os')
 const { createHash } = require('crypto')
 const { spawn } = require('child_process')
 const { createGpuTts } = require('./gpu-tts.cjs')
+const { kokoroLexicon, prepareKokoroText } = require('./kokoro-lexicon.cjs')
 
 // ---------- 模型目录 ----------
 
@@ -145,7 +146,7 @@ function ensureLoaded(name) {
         voices: path.join(dir, 'voices.bin'),
         tokens: path.join(dir, 'tokens.txt'),
         dictDir: path.join(dir, 'dict'),
-        lexicon: path.join(dir, 'lexicon-zh.txt'),
+        lexicon: kokoroLexicon(dir),
       } }
     : { vits: {
         model: path.join(dir, 'model.onnx'),
@@ -257,16 +258,17 @@ async function synthesize(voiceId, text, rate = '+0%') {
   }
   if (synthRequests.has(key)) return synthRequests.get(key)
   const run = async () => {
+    const request = { text: name === 'kokoro' ? prepareKokoroText(clean, modelDir(name)) : clean, sid, speed }
     let audio
     if (gpu.status().enabled) {
-      try { audio = await gpu.generate({ name, text: clean, sid, speed }) }
+      try { audio = await gpu.generate({ name, ...request }) }
       catch (error) { console.warn(`[LocalTTS] GPU 失败，回退 CPU: ${error.message}`) }
     }
     if (!audio) {
       const tts = ensureLoaded(name)
       audio = typeof tts.generateAsync === 'function'
-        ? await tts.generateAsync({ text: clean, sid, speed })
-        : tts.generate({ text: clean, sid, speed })
+        ? await tts.generateAsync(request)
+        : tts.generate(request)
     }
     if (!audio || audio.samples.length < 100) throw new Error('本地合成无音频输出')
     const buffer = samplesToWav(audio.samples, audio.sampleRate)

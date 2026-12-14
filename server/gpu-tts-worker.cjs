@@ -1,6 +1,7 @@
 // A separate process owns CUDA contexts, so disabling GPU actually releases VRAM.
 const path = require('path')
 const fs = require('fs')
+const { kokoroLexicon } = require('./kokoro-lexicon.cjs')
 const engines = new Map()
 const addon = require(process.env.QR_GPU_ADDON)
 
@@ -10,7 +11,7 @@ function engine(name) {
   const dir = path.join(root, name === 'melo' ? 'vits-melo-tts-zh_en' : 'kokoro-multi-lang-v1_1')
   const model = name === 'melo'
     ? { vits: { model: path.join(dir, 'model.onnx'), lexicon: path.join(dir, 'lexicon.txt'), tokens: path.join(dir, 'tokens.txt'), dictDir: path.join(dir, 'dict') } }
-    : { kokoro: { model: path.join(dir, 'model.onnx'), voices: path.join(dir, 'voices.bin'), tokens: path.join(dir, 'tokens.txt'), lexicon: path.join(dir, 'lexicon-zh.txt'), dictDir: path.join(dir, 'dict') } }
+    : { kokoro: { model: path.join(dir, 'model.onnx'), voices: path.join(dir, 'voices.bin'), tokens: path.join(dir, 'tokens.txt'), lexicon: kokoroLexicon(dir), dictDir: path.join(dir, 'dict') } }
   const handle = addon.createOfflineTts({ model: { ...model, provider: 'cuda', numThreads: 2, debug: 0 } })
   engines.set(name, handle)
   return handle
